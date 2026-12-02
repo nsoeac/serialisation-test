@@ -1,10 +1,13 @@
 #include <type_traits>
+#include <print>
 #include <string>
 #include <tuple>
 #include <vector>
 
 struct Static_Buffer_Tag {};
-struct Dynamic_Buffer_Tag {};
+struct Dynamic_Buffer_Tag {
+    static constexpr size_t size = 0;
+};
 
 template <size_t Tuple_Index>
 struct Static_Buffer : Static_Buffer_Tag {
@@ -86,31 +89,41 @@ consteval auto convert_fields_inner() {
     return Converted{};
 }
 
+template <typename Field_Type, typename Last_Converted, typename... Others>
+consteval auto handle_integer_type(std::tuple<Last_Converted, Others...>) {
+    if constexpr (std::derived_from<Last_Converted, Static_Buffer_Tag>) {
+        // Combine with Last_Converted.
+        return std::tuple<Static_Buffer<Last_Converted::size + sizeof(Field_Type)>, Others...>{};
+    } else {
+        // Append.
+        return std::tuple<Static_Buffer<sizeof(Field_Type)>, Last_Converted, Others...>{};
+    }
+}
+
+template <typename Field_Type, typename Last_Converted, typename... Others>
+consteval auto handle_string_type(std::tuple<Last_Converted, Others...>) {
+    if constexpr (std::derived_from<Last_Converted, Static_Buffer_Tag>) {
+        // Combine the size property with Last_Converted, then append the string itself.
+        return std::tuple<Dynamic_Buffer_Tag, Static_Buffer<Last_Converted::size + sizeof(size_t)>, Others...>{};
+    } else {
+        // Append.
+        return std::tuple<Dynamic_Buffer_Tag, Static_Buffer<sizeof(size_t)>, Last_Converted, Others...>{};
+    }
+}
+
 template <typename Converted, typename Field, typename... Fields>
     requires(!std::is_same_v<Field, Empty_Field>)
 consteval auto convert_fields_inner() {
-    using unwrapper = Tuple_Unwrapper<Converted>;
     using field_type = Field::type;
-    using last_converted = unwrapper::top;
 
-    if constexpr (Integer_Type<field_type>) {
-        if constexpr (std::derived_from<last_converted, Static_Buffer_Tag>) {
-            using expanded_buffer = Static_Buffer<last_converted::size + sizeof(field_type)>;
-            using new_converted = unwrapper::template replace_top<expanded_buffer>;
-            return convert_fields_inner<new_converted, Fields...>();
-        } else {
-            using new_converted = unwrapper::template push_top<Dynamic_Buffer, Static_Buffer<sizeof(size_t)>>;
-            return convert_fields_inner<new_converted, Fields...>();
-        }
+    if constexpr (std::same_as<Field, Empty_Field>) {
+        return Converted{};
+    } else if constexpr (Integer_Type<field_type>) {
+        constexpr auto new_converted = handle_integer_type<field_type>(Converted{});
+        return convert_fields_inner<decltype(new_converted), Fields...>();
     } else {
-        if constexpr (std::derived_from<last_converted, Static_Buffer_Tag>) {
-            using expanded_buffer = Static_Buffer<last_converted::size + sizeof(size_t)>;
-            using new_converted = unwrapper::template replace_top<expanded_buffer>;
-            return convert_fields_inner<new_converted, Fields...>();
-        } else {
-            using new_converted = unwrapper::template push_top<Dynamic_Buffer, Static_Buffer<sizeof(size_t)>>;
-            return convert_fields_inner<new_converted, Fields...>();
-        }
+        constexpr auto new_converted = handle_string_type<field_type>(Converted{});
+        return convert_fields_inner<decltype(new_converted), Fields...>();
     }
 }
 
@@ -123,7 +136,7 @@ consteval auto convert_unwrapped_fields(std::tuple<Field, Fields...>) {
     if constexpr (Integer_Type<field_type>) {
         return convert_fields_inner<std::tuple<Static_Buffer<sizeof(field_type)>>, Fields...>();
     } else {
-        return convert_fields_inner<std::tuple<Dynamic_Buffer, Static_Buffer<sizeof(size_t)>>, Fields...>();
+        return convert_fields_inner<std::tuple<Dynamic_Buffer_Tag, Static_Buffer<sizeof(size_t)>>, Fields...>();
     }
 }
 
@@ -135,6 +148,8 @@ consteval auto convert_fields(T) {
 
 int main() {
     constexpr auto e = convert_fields(SERIALISATION_FIELDS_My_Struct{});
-    using first_type = std::remove_cvref_t<decltype(std::get<0>(e))>;
-    constexpr size_t expanded_size = first_type::size;
+    using first_type = std::remove_cvref_t<decltype(std::get<1>(e))>;
+    using second_type = std::remove_cvref_t<decltype(std::get<0>(e))>;
+    static_assert(std::is_same_v<second_type, Dynamic_Buffer_Tag>);
+    static_assert(first_type::size == 24);
 }
