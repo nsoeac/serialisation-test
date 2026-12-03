@@ -140,6 +140,33 @@ DEFINE_STRUCT(Something, SOMETHING_FIELDS)
 
 #pragma endregion
 
+// Returns new destination.
+std::byte *raw_copy(const void *source, std::byte *destination, size_t byte_count) {
+    std::memcpy(destination, source, byte_count);
+    return destination + byte_count;
+}
+
+template <typename op>
+void copy(const auto &object, std::vector<std::byte> &buffer) {
+    const size_t old_buffer_size = buffer.size();
+
+    if constexpr (std::derived_from<op, Memcpy_Tag>) {
+        buffer.resize(buffer.size() + op::byte_count);
+        std::byte *destination = buffer.data() + old_buffer_size;
+        const std::byte *source = reinterpret_cast<const std::byte *>(&object) + op::source_offset;
+        std::memcpy(destination, source, op::byte_count);
+    } else if constexpr (std::derived_from<op, Copy_String_Tag>) {
+        const std::string &string = *reinterpret_cast<const std::string *>(reinterpret_cast<const std::byte *>(&object) + op::source_offset);
+        const uint16_t string_size = static_cast<uint16_t>(string.size());
+        buffer.resize(buffer.size() + sizeof(string_size) + string_size);
+        std::byte *destination = buffer.data() + old_buffer_size;
+        destination = raw_copy(&string_size, destination, sizeof(string_size));
+        raw_copy(string.data(), destination, string.size());
+    } else {
+        assert(false); // Unrecognised op.
+    }
+}
+
 int main() {
     using input_format = Input_Format<Serialisation_Something>;
     using fields_type = input_format::fields;
@@ -155,15 +182,12 @@ int main() {
     using T = Serialisation_Something;
     using ops = Input_Format<T>::ops;
 
-    // For each op, get the type and apply the serialisation function.
+    std::vector<std::byte> buffer;
 
-    using op = std::tuple_element_t<0, ops>::type;
+    copy<std::tuple_element_t<0, ops>::type>(something, buffer);
+    copy<std::tuple_element_t<1, ops>::type>(something, buffer);
+    copy<std::tuple_element_t<2, ops>::type>(something, buffer);
+    copy<std::tuple_element_t<3, ops>::type>(something, buffer);
 
-    if constexpr (std::derived_from<op, Memcpy_Tag>) {
-
-    } else if constexpr (std::derived_from<op, Copy_String_Tag>) {
-
-    } else {
-        assert(false); // Unrecognised op.
-    }
+    return 0;
 }
