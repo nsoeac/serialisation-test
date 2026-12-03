@@ -209,10 +209,15 @@ struct Field {
 
 template <typename T>
 struct Input_Format {
+private:
     using fields = Serialisation_Fields<T>::type;
     using unoptimised_ops = Field_Operations<fields>::type;
+public:
     using ops = decltype(optimise_input_ops(unoptimised_ops{}));
 };
+
+template <typename T, size_t N>
+using op_for = std::tuple_element_t<N, typename Input_Format<T>::ops>;
 
 #pragma endregion
 
@@ -269,8 +274,8 @@ void serialise(const T &object, std::vector<std::byte> &buffer) {
     serialise_inner<0>(object, buffer);
 }
 
-template <typename T, size_t Op_Number>
-size_t deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t byte_offset);
+template <size_t Op_Number>
+size_t deserialise_inner(const std::vector<std::byte> &buffer, auto &object, size_t byte_offset);
 
 template <typename op, typename T>
 size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
@@ -293,7 +298,7 @@ size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset)
         std::vector<value_type> &vector = *reinterpret_cast<std::vector<value_type> *>(reinterpret_cast<std::byte *>(&object) + op::source_offset);
         while (byte_offset < buffer.size()) {
             value_type subobject;
-            byte_offset = deserialise_inner<value_type, 0>(buffer, subobject, byte_offset);
+            byte_offset = deserialise_inner<0>(buffer, subobject, byte_offset);
             vector.push_back(std::move(subobject));
         }
         return byte_offset;
@@ -302,13 +307,14 @@ size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset)
     }
 }
 
-template <typename T, size_t Op_Number>
-size_t deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
-    using ops = Input_Format<std::remove_cvref_t<decltype(object)>>::ops;
-    using op = std::tuple_element_t<Op_Number, ops>;
+template <size_t Op_Number>
+size_t deserialise_inner(const std::vector<std::byte> &buffer, auto &object, size_t byte_offset) {
+    using T = std::remove_cvref_t<decltype(object)>;
+    using ops = Input_Format<T>::ops;
+    using op = op_for<T, Op_Number>;
     byte_offset = read<op>(buffer, object, byte_offset);
     if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
-        byte_offset = deserialise_inner<T, Op_Number + 1>(buffer, object, byte_offset);
+        byte_offset = deserialise_inner<Op_Number + 1>(buffer, object, byte_offset);
     }
     return byte_offset;
 }
@@ -316,7 +322,7 @@ size_t deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t
 template <typename T>
 T deserialise(const std::vector<std::byte> &buffer) {
     T object{};
-    deserialise_inner<T, 0>(buffer, object, 0);
+    deserialise_inner<0>(buffer, object, 0);
     return object;
 }
 
@@ -403,12 +409,7 @@ void serialise_named_vector_of_somethings() {
 }
 
 int main() {
-    using input_format = Input_Format<Serialisation_Something>;
-    using fields_type = input_format::fields;
-    static_assert(std::is_same_v<std::tuple_element_t<4, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
-    static_assert(std::tuple_size_v<fields_type> == 5);
-    using T = Serialisation_Something;
-    using ops = Input_Format<T>::ops;
+    using ops = Input_Format<Serialisation_Something>::ops;
     static_assert(std::tuple_size_v<ops> == 2);
     static_assert(std::same_as<std::tuple_element_t<0, ops>, Memcpy<0, 20>>);
     static_assert(std::same_as<std::tuple_element_t<1, ops>, Copy_String<24>>);
