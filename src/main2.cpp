@@ -1,5 +1,32 @@
 #include <string>
 
+#pragma region Meta
+
+template <typename T, typename... Ts>
+constexpr auto append_type_to_tuple(std::tuple<Ts...>) {
+    return std::tuple_cat(std::tuple<Ts...>{}, std::tuple<T>{});
+}
+
+template <typename Result, size_t Index, size_t Size, typename Next_Type, typename... Others>
+constexpr auto remove_last_type_from_tuple_inner() {
+    if constexpr (Index == Size - 1) {
+        return Result{};
+    } else {
+        using next_result = decltype(append_type_to_tuple<Next_Type>(Result{}));
+        return remove_last_type_from_tuple_inner<next_result, Index + 1, Size, Others...>();
+    }
+}
+
+template <typename First_Type, typename... Rest>
+constexpr auto remove_last_type_from_tuple(std::tuple<First_Type, Rest...>) {
+    static constexpr size_t size = std::tuple_size_v<std::tuple<First_Type, Rest...>>;
+    static_assert(size > 1);
+
+    return remove_last_type_from_tuple_inner<std::tuple<First_Type>, 1, size, Rest...>();
+}
+
+#pragma endregion
+
 #pragma region Input ops
 
 template <size_t Source_Offset, size_t Byte_Count>
@@ -23,13 +50,16 @@ struct Field_Operation<Field_Type, Offset> {
 };
 
 template <size_t Offset>
-struct Field_Operation<std::monostate, Offset> {
-    using op = std::monostate;
-};
-
-template <size_t Offset>
 struct Field_Operation<std::string, Offset> {
     using op = Copy_String<Offset>;
+};
+
+template <typename Fields>
+struct Field_Operations;
+
+template <typename... Fields>
+struct Field_Operations<std::tuple<Fields...>> {
+    using type = std::tuple<Field_Operation<typename Fields::type, Fields::offset>...>;
 };
 
 #pragma endregion
@@ -67,16 +97,22 @@ struct Serialisation_Fields;
                                                                                                                               \
     template <>                                                                                                               \
     struct Serialisation_Fields<Serialisation_##identifier> {                                                                 \
-        using type = Serialisation_Fields_##identifier;                                                                       \
+        using type = decltype(remove_last_type_from_tuple(Serialisation_Fields_##identifier{}));                              \
     };
 
 #pragma endregion
 
 #pragma region Input format
 
+template <typename Field, typename... Fields>
+consteval auto get_input_format(std::tuple<Field, Fields...>) {
+    static_assert(!std::is_same_v<Field, std::monostate>); // Assert that the struct has fields.
+}
+
 template <typename T>
 struct Input_Format {
     using fields = Serialisation_Fields<T>::type;
+    using ops = Field_Operations<fields>::type;
 };
 
 #pragma endregion
@@ -102,4 +138,5 @@ int main() {
     using input_format = Input_Format<Serialisation_Something>;
     using fields_type = input_format::fields;
     static_assert(std::is_same_v<std::tuple_element_t<3, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
+    static_assert(std::tuple_size_v<fields_type> == 4);
 }
