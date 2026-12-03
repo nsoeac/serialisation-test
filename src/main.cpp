@@ -9,14 +9,15 @@ struct Dynamic_Buffer_Tag {
     static constexpr size_t size = 0;
 };
 
-template <size_t Tuple_Index>
+template <size_t S>
 struct Static_Buffer : Static_Buffer_Tag {
-    static constexpr size_t size = Tuple_Index;
-    std::byte buffer[Tuple_Index];
+    static constexpr size_t size = S;
+    std::byte buffer[S];
     size_t count = 0;
 };
 
 struct Dynamic_Buffer : Dynamic_Buffer_Tag {
+    Static_Buffer<sizeof(size_t)> size;
     std::vector<std::byte> buffer;
 };
 
@@ -28,6 +29,31 @@ using Integer_Value_Type = std::conditional_t<std::is_enum_v<T>, std::underlying
 
 template <Integer_Type T>
 struct Integer : Static_Buffer<sizeof(Integer_Value_Type<T>)> {};
+
+template <typename T>
+struct Serialisation_State;
+
+template <Integer_Type T>
+struct Serialisation_State<T> {
+    using type = Static_Buffer<sizeof(T)>;
+    type state;
+};
+
+template <>
+struct Serialisation_State<std::string> {
+    using type = Dynamic_Buffer;
+    type state;
+};
+
+struct Empty_Field {
+    using type = void;
+};
+
+template <>
+struct Serialisation_State<void> {
+    using type = std::monostate;
+    type state;
+};
 
 enum class Status {
     Null,
@@ -41,15 +67,15 @@ struct My_Struct {
     std::string string;
 };
 
-struct Empty_Field {
-    using type = void;
-};
-
 template <typename C, typename T, T C::*POINTER_TO_MEMBER>
 struct Field {
     using container = C;
     using type = T;
     static constexpr T C::*pointer_to_member = POINTER_TO_MEMBER;
+
+    static const T &get(const C &object) {
+        return object.*pointer_to_member;
+    }
 };
 
 #define DEFINE_FIELD(struct_name, type, identifier) \
@@ -96,6 +122,14 @@ template <typename Converted, typename Field>
 consteval auto convert_fields_inner() {
     return Converted{};
 }
+
+template <typename T>
+struct Serialisation_State_Object;
+
+template <typename... Ts>
+struct Serialisation_State_Object<std::tuple<Ts...>> {
+    using type = std::tuple<Serialisation_State<typename Ts::type>...>;
+};
 
 template <typename Field_Type, typename Last_Converted, typename... Others>
 consteval auto handle_integer_type(std::tuple<Last_Converted, Others...>) {
@@ -155,10 +189,43 @@ consteval auto convert_fields(T) {
 }
 
 template <typename T>
+struct Serialisation_State {
+    using fields_type = Serialiastion_Fields<T>::type;
+    static constexpr size_t field_count = std::tuple_size<fields_type>::value;
+    using state_type = Serialisation_State_Object<fields_type>::type;
+    state_type state;
+};
+
+template <size_t N, typename T>
+bool serialise_field(Serialisation_State<T> &state, const T &object, std::vector<std::byte> &buffer) {
+    using field = std::tuple_element_t<N, typename Serialisation_State<T>::fields_type>;
+
+    if constexpr (Integer_Type<typename field::type>) {
+        Static_Buffer<sizeof(typename field::type)> &field_state = std::get<N>(state.state).state;
+
+        if (field_state.count == field_state.size) {
+            return true;
+        }
+
+        const size_t remaining_bytes = field_state.size - field_state.count;
+        const size_t old_buffer_size = buffer.size();
+        buffer.resize(buffer.size() + remaining_bytes);
+        const auto &field_data = field::get(object);
+        std::memcpy(buffer.data() + old_buffer_size, reinterpret_cast<const std::byte *>(&field_data) + field_state.size - remaining_bytes, remaining_bytes);
+    }
+}
+
+template <typename T>
 std::vector<std::byte> serialise(const T &object) {
-    using serialisation_fields_type = Serialiastion_Fields<T>::type;
-    static constexpr size_t field_count = std::tuple_size<serialisation_fields_type>::value;
-    return std::vector<std::byte>(field_count);
+    Serialisation_State<T> state;
+
+    // TODO: Under normal circumstances one would check for capacity but here we write to a vector for demonstration purposes.
+
+    std::vector<std::byte> buffer;
+
+    serialise_field<0>(state, object, buffer);
+
+    return buffer;
 }
 
 int main() {
@@ -167,6 +234,9 @@ int main() {
     using second_type = std::remove_cvref_t<decltype(std::get<0>(e))>;
     static_assert(std::is_same_v<second_type, Dynamic_Buffer_Tag>);
     static_assert(first_type::size == 24);
+
+    using fields_type = Serialiastion_Fields<My_Struct>::type;
+    using state_type = Serialisation_State_Object<fields_type>::type;
 
     My_Struct s;
     s.value = 50;
