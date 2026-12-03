@@ -6,43 +6,71 @@
 #include <random>
 #include <print>
 
+#pragma region Macros
+
+#define DEFINE_FIELD(identifier, field_type, field_identifier) \
+    field_type field_identifier;
+
+#define DEFINE_MEMBER(identifier, field_type, field_identifier) \
+    Field<field_type, offsetof(##identifier, ##field_identifier)>,
+
+#define DEFINE_STRUCT(identifier, X_FIELDS)                                                                     \
+    struct Serialisation_##identifier {                                                                         \
+        X_FIELDS(type, DEFINE_FIELD)                                                                            \
+    };                                                                                                          \
+                                                                                                                \
+    namespace serialisation {                                                                                   \
+    using Fields_##identifier = std::tuple<X_FIELDS(Serialisation_##identifier, DEFINE_MEMBER) std::monostate>; \
+    }                                                                                                           \
+                                                                                                                \
+    template <>                                                                                                 \
+    struct Serialisation<Serialisation_##identifier> {                                                          \
+        static constexpr bool serialisable = true;                                                              \
+    private:                                                                                                    \
+        using fields = decltype(tuple_pop_back(serialisation::Fields_##identifier{}));                          \
+        using unoptimised_ops = Operations<fields>::type;                                                       \
+    public:                                                                                                     \
+        using ops = decltype(optimise(unoptimised_ops{}));                                                      \
+    };
+
+#pragma endregion
+
 #pragma region Meta
 
-template <typename T>
-struct Serialisation_Fields {
-    static constexpr bool serialisable = false;
-};
-
-template <typename T, typename... Ts>
-consteval auto append_type_to_tuple(std::tuple<Ts...>, T) {
-    return std::tuple_cat(std::tuple<Ts...>{}, std::tuple<T>{});
-}
+namespace serialisation {
 
 template <typename Result, size_t Index, size_t Size, typename Next_Type, typename... Others>
-consteval auto remove_last_type_from_tuple_inner() {
+consteval auto tuple_pop_back_inner() {
     if constexpr (Index == Size - 1) {
         return Result{};
     } else {
-        using next_result = decltype(append_type_to_tuple(Result{}, Next_Type{}));
-        return remove_last_type_from_tuple_inner<next_result, Index + 1, Size, Others...>();
+        using next_result = decltype(tuple_append(Result{}, Next_Type{}));
+        return tuple_pop_back_inner<next_result, Index + 1, Size, Others...>();
     }
 }
 
-template <typename First_Type, typename... Rest>
-consteval auto remove_last_type_from_tuple(std::tuple<First_Type, Rest...>) {
-    static constexpr size_t size = std::tuple_size_v<std::tuple<First_Type, Rest...>>;
-    static_assert(size > 1);
-
-    return remove_last_type_from_tuple_inner<std::tuple<First_Type>, 1, size, Rest...>();
 }
 
 template <typename T, typename... Ts>
-consteval auto replace_first_type_in_tuple(std::tuple<T, Ts...> tuple, auto new_first_element) {
+consteval auto tuple_append(std::tuple<Ts...>, T) {
+    return std::tuple_cat(std::tuple<Ts...>{}, std::tuple<T>{});
+}
+
+template <typename First_Type, typename... Rest>
+consteval auto tuple_pop_back(std::tuple<First_Type, Rest...>) {
+    static constexpr size_t size = std::tuple_size_v<std::tuple<First_Type, Rest...>>;
+    static_assert(size > 1);
+
+    return serialisation::tuple_pop_back_inner<std::tuple<First_Type>, 1, size, Rest...>();
+}
+
+template <typename T, typename... Ts>
+consteval auto tuple_swap_front(std::tuple<T, Ts...> tuple, auto new_first_element) {
     return std::tuple<decltype(new_first_element), Ts...>{};
 }
 
 template <typename T, typename... Ts>
-consteval auto prepend_type_to_tuple(std::tuple<T, Ts...> tuple, auto new_first_element) {
+consteval auto tuple_prepend(std::tuple<T, Ts...> tuple, auto new_first_element) {
     return std::tuple<decltype(new_first_element), T, Ts...>{};
 }
 
@@ -51,173 +79,134 @@ consteval auto prepend_type_to_tuple(std::tuple<T, Ts...> tuple, auto new_first_
 #pragma region Input ops
 
 template <typename T>
+struct Serialisation {
+    static constexpr bool serialisable = false;
+};
+
+template <typename T>
 concept Innately_Serialisable = std::is_integral_v<T> || std::is_enum_v<T>;
 
 template <typename T>
-concept Explicitly_Serialisable = Serialisation_Fields<T>::serialisable;
+concept Explicitly_Serialisable = Serialisation<T>::serialisable;
 
 template <typename T>
 concept Serialisable = Innately_Serialisable<T> || Explicitly_Serialisable<T>;
 
-struct Memcpy_Tag {};
+enum class Tag {
+    Memcpy,
+    Copy_String,
+    Vector_Of,
+};
 
 template <size_t Source_Offset, size_t Byte_Count>
-struct Memcpy : Memcpy_Tag {
+struct Memcpy {
+    static constexpr Tag tag = Tag::Memcpy;
     static constexpr size_t source_offset = Source_Offset;
     static constexpr size_t byte_count = Byte_Count;
 };
 
-struct Copy_String_Tag {};
-
 template <size_t Source_Offset>
-struct Copy_String : Copy_String_Tag {
+struct Copy_String {
+    static constexpr Tag tag = Tag::Copy_String;
     static constexpr size_t source_offset = Source_Offset;
 };
 
-struct Vector_Of_Tag {};
-
 template <size_t Source_Offset, typename Value_Type>
-struct Vector_Of : Vector_Of_Tag {
+struct Vector_Of {
+    static constexpr Tag tag = Tag::Vector_Of;
     static constexpr size_t source_offset = Source_Offset;
     using value_type = Value_Type;
+    static_assert(Serialisable<value_type>);
 };
 
 template <typename Field_Type, size_t Offset>
-struct Field_Operation;
+struct Operation;
 
 template <typename Field_Type, size_t Offset>
     requires std::is_integral_v<Field_Type> || std::is_enum_v<Field_Type>
-struct Field_Operation<Field_Type, Offset> {
-    using type = Memcpy<Offset, sizeof(Field_Type)>;
-};
+struct Operation<Field_Type, Offset> : Memcpy<Offset, sizeof(Field_Type)> {};
 
 template <size_t Offset>
-struct Field_Operation<std::string, Offset> {
-    using type = Copy_String<Offset>;
-};
+struct Operation<std::string, Offset> : Copy_String<Offset> {};
 
 template <typename Field_Type, size_t Offset>
     requires std::ranges::contiguous_range<Field_Type>
-struct Field_Operation<Field_Type, Offset> {
-    using type = Vector_Of<Offset, typename Field_Type::value_type>;
-    static_assert(Serialisable<typename Field_Type::value_type>);
-};
-
-template <typename Operations>
-struct Field_Ops;
-
-template <typename... Operations>
-struct Field_Ops<std::tuple<Operations...>> {
-    using type = std::tuple<typename Operations::type...>;
-};
+struct Operation<Field_Type, Offset> : Vector_Of<Offset, typename Field_Type::value_type> {};
 
 template <typename Fields>
-struct Field_Operations;
+struct Operations;
 
 template <typename... Fields>
-struct Field_Operations<std::tuple<Fields...>> {
-    using operations = std::tuple<Field_Operation<typename Fields::field_type, Fields::offset>...>;
-    using type = Field_Ops<operations>::type;
+struct Operations<std::tuple<Fields...>> {
+private:
+    template <typename Field>
+    using operation_type = Operation<typename Field::type, Field::offset>;
+public:
+    using type = std::tuple<operation_type<Fields>...>;
 };
 
-template <size_t Left_Source_Offset, size_t Left_Byte_Count, size_t Right_Source_Offset, size_t Right_Byte_Count>
-consteval auto concatenate_memcpy_ops(Memcpy<Left_Source_Offset, Left_Byte_Count>, Memcpy<Right_Source_Offset, Right_Byte_Count>) {
-    return Memcpy<Left_Source_Offset, Left_Byte_Count + Right_Byte_Count>{};
+template <size_t Left_Offset, size_t Left_Size, size_t Right_Offset, size_t Right_Size>
+consteval auto concatenate(Memcpy<Left_Offset, Left_Size>, Memcpy<Right_Offset, Right_Size>) {
+    return Memcpy<Left_Offset, Left_Size + Right_Size>{};
 }
 
-template <size_t Left_Source_Offset, size_t Left_Byte_Count, size_t Right_Source_Offset, size_t Right_Byte_Count>
-consteval bool memcpy_ops_can_be_concatenated(Memcpy<Left_Source_Offset, Left_Byte_Count>, Memcpy<Right_Source_Offset, Right_Byte_Count>) {
-    return Right_Source_Offset == Left_Source_Offset + Left_Byte_Count;
+template <size_t Left_Offset, size_t Left_Size, size_t Right_Offset, size_t Right_Size>
+consteval bool can_concatenate(Memcpy<Left_Offset, Left_Size>, Memcpy<Right_Offset, Right_Size>) {
+    return Right_Offset == Left_Offset + Left_Size;
 }
 
 template <typename Op, typename... Ops>
-consteval auto optimise_input_ops_inner(auto stack, std::tuple<Op, Ops...> input_ops) {
+consteval auto optimise_inner(auto stack, std::tuple<Op, Ops...> input_ops) {
     using top = std::tuple_element_t<std::tuple_size_v<decltype(stack)> - 1, decltype(stack)>;
     auto remaining_ops = std::tuple<Ops...>{};
     // This check strips the std::monostate element which was added to keep this function as one function.
     static constexpr bool no_more_ops = std::tuple_size_v<decltype(input_ops)> == 1;
 
     if constexpr (!no_more_ops) {
-        if constexpr (std::derived_from<top, Memcpy_Tag> && std::derived_from<Op, Memcpy_Tag>) {
-            if constexpr (memcpy_ops_can_be_concatenated(top{}, Op{})) {
-                auto updated_top = concatenate_memcpy_ops(top{}, Op{});
-                auto updated_stack = replace_first_type_in_tuple(stack, updated_top);
-                return optimise_input_ops_inner(updated_stack, remaining_ops);
+        if constexpr (top::tag == Tag::Memcpy && Op::tag == Tag::Memcpy) {
+            if constexpr (can_concatenate(top{}, Op{})) {
+                auto updated_top = concatenate(top{}, Op{});
+                auto updated_stack = tuple_swap_front(stack, updated_top);
+                return optimise_inner(updated_stack, remaining_ops);
             } else {
-                auto updated_stack = append_type_to_tuple(stack, Op{});
-                return optimise_input_ops_inner(updated_stack, remaining_ops);
+                auto updated_stack = tuple_append(stack, Op{});
+                return optimise_inner(updated_stack, remaining_ops);
             }
         } else {
-            auto updated_stack = append_type_to_tuple(stack, Op{});
-            return optimise_input_ops_inner(updated_stack, remaining_ops);
+            auto updated_stack = tuple_append(stack, Op{});
+            return optimise_inner(updated_stack, remaining_ops);
         }
     } else {
         return stack;
     }
 }
 
-// For each subsequent op we pass the stack in and use std::element_type_t<0> to get the top of the stack.
-// If we can optimise it we replace the top of the stack otherwise we push onto it.
-
 template <typename Op, typename... Ops>
-consteval auto optimise_input_ops(std::tuple<Op, Ops...> input_ops) {
+consteval auto optimise(std::tuple<Op, Ops...> input_ops) {
     // Base case creates a stack of 1 op and passes it into the inner function.
     auto stack = std::tuple<Op>{};
     auto remaining_input_ops = std::tuple_cat(std::tuple<Ops...>{}, std::tuple<std::monostate>{});
-    return optimise_input_ops_inner(stack, remaining_input_ops);
+    return optimise_inner(stack, remaining_input_ops);
 }
 
 #pragma endregion
 
-#pragma region Macros
-
-template <typename Type, typename Field_Type, Field_Type Type::*Pointer, size_t Offset>
+template <typename Type, size_t Offset>
 struct Field {
     using type = Type;
-    using field_type = Field_Type;
-    using op = Field_Operation<Field_Type, Offset>;
-    static constexpr field_type type::*pointer = Pointer;
     static constexpr size_t offset = Offset;
-
-    static const field_type &get(const type &object) {
-        return object.*pointer;
-    }
 };
-
-#define DEFINE_FIELD(identifier, field_type, field_identifier) \
-    field_type field_identifier;
-
-#define DEFINE_MEMBER(identifier, field_type, field_identifier) \
-    Field<##identifier, field_type, &##identifier::##field_identifier, offsetof(##identifier, ##field_identifier)>,
-
-#define DEFINE_STRUCT(identifier, X_FIELDS)                                                                                   \
-    struct Serialisation_##identifier {                                                                                       \
-        X_FIELDS(type, DEFINE_FIELD)                                                                                          \
-    };                                                                                                                        \
-                                                                                                                              \
-    using Serialisation_Fields_##identifier = std::tuple<X_FIELDS(Serialisation_##identifier, DEFINE_MEMBER) std::monostate>; \
-                                                                                                                              \
-    template <>                                                                                                               \
-    struct Serialisation_Fields<Serialisation_##identifier> {                                                                 \
-        static constexpr bool serialisable = true;                                                                            \
-        using type = decltype(remove_last_type_from_tuple(Serialisation_Fields_##identifier{}));                              \
-    };
-
-#pragma endregion
 
 #pragma region Input format
 
 template <typename T>
-struct Input_Format {
-private:
-    using fields = Serialisation_Fields<T>::type;
-    using unoptimised_ops = Field_Operations<fields>::type;
-public:
-    using ops = decltype(optimise_input_ops(unoptimised_ops{}));
-};
+using ops_for = Serialisation<std::remove_cvref_t<T>>::ops;
 
 template <typename T, size_t N>
-using op_for = std::tuple_element_t<N, typename Input_Format<T>::ops>;
+using op_for = std::tuple_element_t<N, ops_for<T>>;
+
+template <typename T>
+constexpr size_t op_count = std::tuple_size_v<ops_for<T>>;
 
 #pragma endregion
 
@@ -232,25 +221,25 @@ std::byte *raw_copy(const void *source, std::byte *destination, size_t byte_coun
 template <size_t Op_Number>
 void serialise_inner(const auto &object, std::vector<std::byte> &buffer);
 
-template <typename op>
+template <typename Op>
 void copy(const auto &object, std::vector<std::byte> &buffer) {
     const size_t old_buffer_size = buffer.size();
 
-    if constexpr (std::derived_from<op, Memcpy_Tag>) {
-        buffer.resize(buffer.size() + op::byte_count);
+    if constexpr (Op::tag == Tag::Memcpy) {
+        buffer.resize(buffer.size() + Op::byte_count);
         std::byte *destination = buffer.data() + old_buffer_size;
-        const std::byte *source = reinterpret_cast<const std::byte *>(&object) + op::source_offset;
-        std::memcpy(destination, source, op::byte_count);
-    } else if constexpr (std::derived_from<op, Copy_String_Tag>) {
-        const std::string &string = *reinterpret_cast<const std::string *>(reinterpret_cast<const std::byte *>(&object) + op::source_offset);
+        const std::byte *source = reinterpret_cast<const std::byte *>(&object) + Op::source_offset;
+        std::memcpy(destination, source, Op::byte_count);
+    } else if constexpr (Op::tag == Tag::Copy_String) {
+        const std::string &string = *reinterpret_cast<const std::string *>(reinterpret_cast<const std::byte *>(&object) + Op::source_offset);
         const uint16_t string_size = static_cast<uint16_t>(string.size());
         buffer.resize(buffer.size() + sizeof(string_size) + string_size);
         std::byte *destination = buffer.data() + old_buffer_size;
         destination = raw_copy(&string_size, destination, sizeof(string_size));
         raw_copy(string.data(), destination, string.size());
-    } else if constexpr (std::derived_from<op, Vector_Of_Tag>) {
-        using value_type = op::value_type;
-        const std::vector<value_type> &vector = *reinterpret_cast<const std::vector<value_type> *>(reinterpret_cast<const std::byte *>(&object) + op::source_offset);
+    } else if constexpr (Op::tag == Tag::Vector_Of) {
+        using value_type = Op::value_type;
+        const std::vector<value_type> &vector = *reinterpret_cast<const std::vector<value_type> *>(reinterpret_cast<const std::byte *>(&object) + Op::source_offset);
         for (const value_type &subobject : vector) {
             serialise_inner<0>(subobject, buffer);
         }
@@ -261,7 +250,7 @@ void copy(const auto &object, std::vector<std::byte> &buffer) {
 
 template <size_t Op_Number>
 void serialise_inner(const auto &object, std::vector<std::byte> &buffer) {
-    using ops = Input_Format<std::remove_cvref_t<decltype(object)>>::ops;
+    using ops = Serialisation<std::remove_cvref_t<decltype(object)>>::ops;
     using op = std::tuple_element_t<Op_Number, ops>;
     copy<op>(object, buffer);
     if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
@@ -277,25 +266,25 @@ void serialise(const T &object, std::vector<std::byte> &buffer) {
 template <size_t Op_Number>
 size_t deserialise_inner(const std::vector<std::byte> &buffer, auto &object, size_t byte_offset);
 
-template <typename op, typename T>
+template <size_t Op_Number, typename T, typename Op = op_for<T, Op_Number>>
 size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
-    if constexpr (std::derived_from<op, Memcpy_Tag>) {
+    if constexpr (Op::tag == Tag::Memcpy) {
         const std::byte *source = buffer.data() + byte_offset;
-        std::byte *destination = reinterpret_cast<std::byte *>(&object) + op::source_offset;
-        std::memcpy(destination, source, op::byte_count);
-        return byte_offset += op::byte_count;
-    } else if constexpr (std::derived_from<op, Copy_String_Tag>) {
+        std::byte *destination = reinterpret_cast<std::byte *>(&object) + Op::source_offset;
+        std::memcpy(destination, source, Op::byte_count);
+        return byte_offset += Op::byte_count;
+    } else if constexpr (Op::tag == Tag::Copy_String) {
         const std::byte *source = buffer.data() + byte_offset;
         uint16_t string_size;
         std::memcpy(&string_size, source, sizeof(string_size));
         source += sizeof(string_size);
-        std::string &string = *reinterpret_cast<std::string *>(reinterpret_cast<std::byte *>(&object) + op::source_offset);
+        std::string &string = *reinterpret_cast<std::string *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
         string.resize(string_size);
         std::memcpy(string.data(), source, string_size);
         return byte_offset += sizeof(string_size) + string_size;
-    } else if constexpr (std::derived_from<op, Vector_Of_Tag>) {
-        using value_type = op::value_type;
-        std::vector<value_type> &vector = *reinterpret_cast<std::vector<value_type> *>(reinterpret_cast<std::byte *>(&object) + op::source_offset);
+    } else if constexpr (Op::tag == Tag::Vector_Of) {
+        using value_type = Op::value_type;
+        std::vector<value_type> &vector = *reinterpret_cast<std::vector<value_type> *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
         while (byte_offset < buffer.size()) {
             value_type subobject;
             byte_offset = deserialise_inner<0>(buffer, subobject, byte_offset);
@@ -309,11 +298,8 @@ size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset)
 
 template <size_t Op_Number>
 size_t deserialise_inner(const std::vector<std::byte> &buffer, auto &object, size_t byte_offset) {
-    using T = std::remove_cvref_t<decltype(object)>;
-    using ops = Input_Format<T>::ops;
-    using op = op_for<T, Op_Number>;
-    byte_offset = read<op>(buffer, object, byte_offset);
-    if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
+    byte_offset = read<Op_Number>(buffer, object, byte_offset);
+    if constexpr (op_count<decltype(object)> < Op_Number - 1) {
         byte_offset = deserialise_inner<Op_Number + 1>(buffer, object, byte_offset);
     }
     return byte_offset;
@@ -409,10 +395,10 @@ void serialise_named_vector_of_somethings() {
 }
 
 int main() {
-    using ops = Input_Format<Serialisation_Something>::ops;
-    static_assert(std::tuple_size_v<ops> == 2);
-    static_assert(std::same_as<std::tuple_element_t<0, ops>, Memcpy<0, 20>>);
-    static_assert(std::same_as<std::tuple_element_t<1, ops>, Copy_String<24>>);
+    using T = Serialisation_Something;
+    static_assert(op_count<T> == 2);
+    static_assert(std::derived_from<op_for<T, 0>, Memcpy<0, 20>>);
+    static_assert(std::derived_from<op_for<T, 1>, Copy_String<24>>);
 
     serialise_something();
     serialise_named_vector_of_somethings();
