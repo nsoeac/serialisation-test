@@ -37,6 +37,15 @@ struct Serialisation_Fields;
 
 #pragma endregion
 
+#pragma region Input format
+
+template <typename T>
+struct Input_Format {
+    using fields = Serialisation_Fields<T>::type;
+};
+
+#pragma endregion
+
 #pragma region User-defined type
 
 enum class Status {
@@ -55,4 +64,7 @@ DEFINE_STRUCT(Something, SOMETHING_FIELDS)
 #pragma endregion
 
 int main() {
+    using input_format = Input_Format<Serialisation_Something>;
+    using fields_type = input_format::fields;
+    static_assert(std::is_same_v<std::tuple_element_t<3, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
 }
