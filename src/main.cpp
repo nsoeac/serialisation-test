@@ -1,30 +1,42 @@
 #include <string>
 #include <vector>
 #include <cassert>
+#include <algorithm>
+#include <stdexcept>
 
 #pragma region Meta
 
 template <typename T, typename... Ts>
-constexpr auto append_type_to_tuple(std::tuple<Ts...>) {
+consteval auto append_type_to_tuple(std::tuple<Ts...>, T) {
     return std::tuple_cat(std::tuple<Ts...>{}, std::tuple<T>{});
 }
 
 template <typename Result, size_t Index, size_t Size, typename Next_Type, typename... Others>
-constexpr auto remove_last_type_from_tuple_inner() {
+consteval auto remove_last_type_from_tuple_inner() {
     if constexpr (Index == Size - 1) {
         return Result{};
     } else {
-        using next_result = decltype(append_type_to_tuple<Next_Type>(Result{}));
+        using next_result = decltype(append_type_to_tuple(Result{}, Next_Type{}));
         return remove_last_type_from_tuple_inner<next_result, Index + 1, Size, Others...>();
     }
 }
 
 template <typename First_Type, typename... Rest>
-constexpr auto remove_last_type_from_tuple(std::tuple<First_Type, Rest...>) {
+consteval auto remove_last_type_from_tuple(std::tuple<First_Type, Rest...>) {
     static constexpr size_t size = std::tuple_size_v<std::tuple<First_Type, Rest...>>;
     static_assert(size > 1);
 
     return remove_last_type_from_tuple_inner<std::tuple<First_Type>, 1, size, Rest...>();
+}
+
+template <typename T, typename... Ts>
+consteval auto replace_first_type_in_tuple(std::tuple<T, Ts...> tuple, auto new_first_element) {
+    return std::tuple<decltype(new_first_element), Ts...>{};
+}
+
+template <typename T, typename... Ts>
+consteval auto prepend_type_to_tuple(std::tuple<T, Ts...> tuple, auto new_first_element) {
+    return std::tuple<decltype(new_first_element), T, Ts...>{};
 }
 
 #pragma endregion
@@ -60,13 +72,69 @@ struct Field_Operation<std::string, Offset> {
     using type = Copy_String<Offset>;
 };
 
+template <typename Operations>
+struct Field_Ops;
+
+template <typename... Operations>
+struct Field_Ops<std::tuple<Operations...>> {
+    using type = std::tuple<typename Operations::type...>;
+};
+
 template <typename Fields>
 struct Field_Operations;
 
 template <typename... Fields>
 struct Field_Operations<std::tuple<Fields...>> {
-    using type = std::tuple<Field_Operation<typename Fields::field_type, Fields::offset>...>;
+    using operations = std::tuple<Field_Operation<typename Fields::field_type, Fields::offset>...>;
+    using type = Field_Ops<operations>::type;
 };
+
+template <size_t Left_Source_Offset, size_t Left_Byte_Count, size_t Right_Source_Offset, size_t Right_Byte_Count>
+consteval auto concatenate_memcpy_ops(Memcpy<Left_Source_Offset, Left_Byte_Count>, Memcpy<Right_Source_Offset, Right_Byte_Count>) {
+    return Memcpy<Left_Source_Offset, Left_Byte_Count + Right_Byte_Count>{};
+}
+
+template <size_t Left_Source_Offset, size_t Left_Byte_Count, size_t Right_Source_Offset, size_t Right_Byte_Count>
+consteval bool memcpy_ops_can_be_concatenated(Memcpy<Left_Source_Offset, Left_Byte_Count>, Memcpy<Right_Source_Offset, Right_Byte_Count>) {
+    return Right_Source_Offset == Left_Source_Offset + Left_Byte_Count;
+}
+
+template <typename Op, typename... Ops>
+consteval auto optimise_input_ops_inner(auto stack, std::tuple<Op, Ops...> input_ops) {
+    using top = std::tuple_element_t<std::tuple_size_v<decltype(stack)> - 1, decltype(stack)>;
+    auto remaining_ops = std::tuple<Ops...>{};
+    // This check strips the std::monostate element which was added to keep this function as one function.
+    static constexpr bool no_more_ops = std::tuple_size_v<decltype(input_ops)> == 1;
+
+    if constexpr (!no_more_ops) {
+        if constexpr (std::derived_from<top, Memcpy_Tag> && std::derived_from<Op, Memcpy_Tag>) {
+            if constexpr (memcpy_ops_can_be_concatenated(top{}, Op{})) {
+                auto updated_top = concatenate_memcpy_ops(top{}, Op{});
+                auto updated_stack = replace_first_type_in_tuple(stack, updated_top);
+                return optimise_input_ops_inner(updated_stack, remaining_ops);
+            } else {
+                auto updated_stack = append_type_to_tuple(stack, Op{});
+                return optimise_input_ops_inner(updated_stack, remaining_ops);
+            }
+        } else {
+            auto updated_stack = append_type_to_tuple(stack, Op{});
+            return optimise_input_ops_inner(updated_stack, remaining_ops);
+        }
+    } else {
+        return stack;
+    }
+}
+
+// For each subsequent op we pass the stack in and use std::element_type_t<0> to get the top of the stack.
+// If we can optimise it we replace the top of the stack otherwise we push onto it.
+
+template <typename Op, typename... Ops>
+consteval auto optimise_input_ops(std::tuple<Op, Ops...> input_ops) {
+    // Base case creates a stack of 1 op and passes it into the inner function.
+    auto stack = std::tuple<Op>{};
+    auto remaining_input_ops = std::tuple_cat(std::tuple<Ops...>{}, std::tuple<std::monostate>{});
+    return optimise_input_ops_inner(stack, remaining_input_ops);
+}
 
 #pragma endregion
 
@@ -132,6 +200,7 @@ enum class Status {
 
 #define SOMETHING_FIELDS(name, X) \
     X(##name, Status, status)     \
+    X(##name, int, number)        \
     X(##name, uint64_t, value)    \
     X(##name, int32_t, offset)    \
     X(##name, std::string, string)
@@ -170,24 +239,38 @@ void copy(const auto &object, std::vector<std::byte> &buffer) {
 int main() {
     using input_format = Input_Format<Serialisation_Something>;
     using fields_type = input_format::fields;
-    static_assert(std::is_same_v<std::tuple_element_t<3, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
-    static_assert(std::tuple_size_v<fields_type> == 4);
+    static_assert(std::is_same_v<std::tuple_element_t<4, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
+    static_assert(std::tuple_size_v<fields_type> == 5);
 
     Serialisation_Something something;
     something.status = Status::One;
-    something.value = 2;
+    something.number = 4;
+    something.value = 2llu;
     something.offset = 3;
     something.string = "Hello, World!";
 
     using T = Serialisation_Something;
     using ops = Input_Format<T>::ops;
 
-    std::vector<std::byte> buffer;
+    using optimised_ops = decltype(optimise_input_ops(ops{}));
+    static_assert(std::tuple_size_v<optimised_ops> == 2);
+    static_assert(std::same_as<std::tuple_element_t<0, optimised_ops>, Memcpy<0, 20>>);
+    static_assert(std::same_as<std::tuple_element_t<1, optimised_ops>, Copy_String<24>>);
 
-    copy<std::tuple_element_t<0, ops>::type>(something, buffer);
-    copy<std::tuple_element_t<1, ops>::type>(something, buffer);
-    copy<std::tuple_element_t<2, ops>::type>(something, buffer);
-    copy<std::tuple_element_t<3, ops>::type>(something, buffer);
+    std::vector<std::byte> buffer;
+    copy<std::tuple_element_t<0, ops>>(something, buffer);
+    copy<std::tuple_element_t<1, ops>>(something, buffer);
+    copy<std::tuple_element_t<2, ops>>(something, buffer);
+    copy<std::tuple_element_t<3, ops>>(something, buffer);
+    copy<std::tuple_element_t<4, ops>>(something, buffer);
+
+    std::vector<std::byte> optimised_buffer;
+    copy<std::tuple_element_t<0, optimised_ops>>(something, optimised_buffer);
+    copy<std::tuple_element_t<1, optimised_ops>>(something, optimised_buffer);
+
+    if (!std::ranges::equal(buffer, optimised_buffer)) {
+        throw std::logic_error("The outputs don't compare equal");
+    }
 
     return 0;
 }
