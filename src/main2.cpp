@@ -1,4 +1,6 @@
 #include <string>
+#include <vector>
+#include <cassert>
 
 #pragma region Meta
 
@@ -29,14 +31,18 @@ constexpr auto remove_last_type_from_tuple(std::tuple<First_Type, Rest...>) {
 
 #pragma region Input ops
 
+struct Memcpy_Tag {};
+
 template <size_t Source_Offset, size_t Byte_Count>
-struct Memcpy {
+struct Memcpy : Memcpy_Tag {
     static constexpr size_t source_offset = Source_Offset;
     static constexpr size_t byte_count = Byte_Count;
 };
 
+struct Copy_String_Tag {};
+
 template <size_t Source_Offset>
-struct Copy_String {
+struct Copy_String : Copy_String_Tag {
     static constexpr size_t source_offset = Source_Offset;
 };
 
@@ -46,12 +52,12 @@ struct Field_Operation;
 template <typename Field_Type, size_t Offset>
     requires std::is_integral_v<Field_Type> || std::is_enum_v<Field_Type>
 struct Field_Operation<Field_Type, Offset> {
-    using op = Memcpy<Offset, sizeof(Field_Type)>;
+    using type = Memcpy<Offset, sizeof(Field_Type)>;
 };
 
 template <size_t Offset>
 struct Field_Operation<std::string, Offset> {
-    using op = Copy_String<Offset>;
+    using type = Copy_String<Offset>;
 };
 
 template <typename Fields>
@@ -59,7 +65,7 @@ struct Field_Operations;
 
 template <typename... Fields>
 struct Field_Operations<std::tuple<Fields...>> {
-    using type = std::tuple<Field_Operation<typename Fields::type, Fields::offset>...>;
+    using type = std::tuple<Field_Operation<typename Fields::field_type, Fields::offset>...>;
 };
 
 #pragma endregion
@@ -120,8 +126,8 @@ struct Input_Format {
 #pragma region User-defined type
 
 enum class Status {
-    Null,
-    Value,
+    Zero,
+    One,
 };
 
 #define SOMETHING_FIELDS(name, X) \
@@ -139,4 +145,25 @@ int main() {
     using fields_type = input_format::fields;
     static_assert(std::is_same_v<std::tuple_element_t<3, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
     static_assert(std::tuple_size_v<fields_type> == 4);
+
+    Serialisation_Something something;
+    something.status = Status::One;
+    something.value = 2;
+    something.offset = 3;
+    something.string = "Hello, World!";
+
+    using T = Serialisation_Something;
+    using ops = Input_Format<T>::ops;
+
+    // For each op, get the type and apply the serialisation function.
+
+    using op = std::tuple_element_t<0, ops>::type;
+
+    if constexpr (std::derived_from<op, Memcpy_Tag>) {
+
+    } else if constexpr (std::derived_from<op, Copy_String_Tag>) {
+
+    } else {
+        assert(false); // Unrecognised op.
+    }
 }
