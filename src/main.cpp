@@ -6,38 +6,9 @@
 #include <random>
 #include <print>
 
-#pragma region Macros
-
-#define DEFINE_FIELD(identifier, field_type, field_identifier) \
-    field_type field_identifier;
-
-#define DEFINE_MEMBER(identifier, field_type, field_identifier) \
-    Field<field_type, offsetof(##identifier, ##field_identifier)>,
-
-#define DEFINE_STRUCT(identifier, X_FIELDS)                                                                     \
-    struct Serialisation_##identifier {                                                                         \
-        X_FIELDS(type, DEFINE_FIELD)                                                                            \
-    };                                                                                                          \
-                                                                                                                \
-    namespace serialisation {                                                                                   \
-    using Fields_##identifier = std::tuple<X_FIELDS(Serialisation_##identifier, DEFINE_MEMBER) std::monostate>; \
-    }                                                                                                           \
-                                                                                                                \
-    template <>                                                                                                 \
-    struct Serialisation<Serialisation_##identifier> {                                                          \
-        static constexpr bool serialisable = true;                                                              \
-    private:                                                                                                    \
-        using fields = decltype(tuple_pop_back(serialisation::Fields_##identifier{}));                          \
-        using unoptimised_ops = Operations<fields>::type;                                                       \
-    public:                                                                                                     \
-        using ops = decltype(optimise(unoptimised_ops{}));                                                      \
-    };
-
-#pragma endregion
-
-#pragma region Meta
-
 namespace serialisation {
+
+#pragma region Tuple
 
 template <typename Result, size_t Index, size_t Size, typename Next_Type, typename... Others>
 consteval auto tuple_pop_back_inner() {
@@ -47,8 +18,6 @@ consteval auto tuple_pop_back_inner() {
         using next_result = decltype(tuple_append(Result{}, Next_Type{}));
         return tuple_pop_back_inner<next_result, Index + 1, Size, Others...>();
     }
-}
-
 }
 
 template <typename T, typename... Ts>
@@ -76,7 +45,11 @@ consteval auto tuple_prepend(std::tuple<T, Ts...> tuple, auto new_first_element)
 
 #pragma endregion
 
-#pragma region Input ops
+template <typename Type, size_t Offset>
+struct Field {
+    using type = Type;
+    static constexpr size_t offset = Offset;
+};
 
 template <typename T>
 struct Serialisation {
@@ -98,23 +71,22 @@ enum class Tag {
     Vector_Of,
 };
 
-template <size_t Source_Offset, size_t Byte_Count>
-struct Memcpy {
-    static constexpr Tag tag = Tag::Memcpy;
+template <Tag Op_Tag, size_t Source_Offset>
+struct Op_Base {
+    static constexpr Tag tag = Op_Tag;
     static constexpr size_t source_offset = Source_Offset;
+};
+
+template <size_t Source_Offset, size_t Byte_Count>
+struct Memcpy : Op_Base<Tag::Memcpy, Source_Offset> {
     static constexpr size_t byte_count = Byte_Count;
 };
 
 template <size_t Source_Offset>
-struct Copy_String {
-    static constexpr Tag tag = Tag::Copy_String;
-    static constexpr size_t source_offset = Source_Offset;
-};
+struct Copy_String : Op_Base<Tag::Copy_String, Source_Offset> {};
 
 template <size_t Source_Offset, typename Value_Type>
-struct Vector_Of {
-    static constexpr Tag tag = Tag::Vector_Of;
-    static constexpr size_t source_offset = Source_Offset;
+struct Vector_Of : Op_Base<Tag::Vector_Of, Source_Offset> {
     using value_type = Value_Type;
     static_assert(Serialisable<value_type>);
 };
@@ -189,16 +161,6 @@ consteval auto optimise(std::tuple<Op, Ops...> input_ops) {
     return optimise_inner(stack, remaining_input_ops);
 }
 
-#pragma endregion
-
-template <typename Type, size_t Offset>
-struct Field {
-    using type = Type;
-    static constexpr size_t offset = Offset;
-};
-
-#pragma region Input format
-
 template <typename T>
 using ops_for = Serialisation<std::remove_cvref_t<T>>::ops;
 
@@ -207,10 +169,6 @@ using op_for = std::tuple_element_t<N, ops_for<T>>;
 
 template <typename T>
 constexpr size_t op_count = std::tuple_size_v<ops_for<T>>;
-
-#pragma endregion
-
-#pragma region Interface
 
 // Returns new destination.
 std::byte *raw_copy(const void *source, std::byte *destination, size_t byte_count) {
@@ -258,14 +216,6 @@ void serialise_inner(const auto &object, std::vector<std::byte> &buffer) {
     }
 }
 
-template <typename T>
-void serialise(const T &object, std::vector<std::byte> &buffer) {
-    serialise_inner<0>(object, buffer);
-}
-
-template <size_t Op_Number>
-size_t deserialise_inner(const std::vector<std::byte> &buffer, auto &object, size_t byte_offset);
-
 template <size_t Op_Number, typename T, typename Op = op_for<T, Op_Number>>
 size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
     if constexpr (Op::tag == Tag::Memcpy) {
@@ -305,10 +255,48 @@ size_t deserialise_inner(const std::vector<std::byte> &buffer, auto &object, siz
     return byte_offset;
 }
 
+}
+
+#pragma region Macros
+
+#define SERIALISABLE_FIELD(identifier, field_type, field_identifier) \
+    field_type field_identifier;
+
+#define SERIALISABLE_MEMBER(identifier, field_type, field_identifier) \
+    Field<field_type, offsetof(##identifier, ##field_identifier)>,
+
+#define SERIALISABLE_STRUCT(identifier, X_FIELDS)                                                                                 \
+    struct Serialisable_##identifier {                                                                                            \
+        X_FIELDS(type, SERIALISABLE_FIELD)                                                                                        \
+    };                                                                                                                            \
+                                                                                                                                  \
+    namespace serialisation {                                                                                                     \
+    using Serialisable_Fields_##identifier = std::tuple<X_FIELDS(Serialisable_##identifier, SERIALISABLE_MEMBER) std::monostate>; \
+                                                                                                                                  \
+    template <>                                                                                                                   \
+    struct Serialisation<Serialisable_##identifier> {                                                                             \
+        static constexpr bool serialisable = true;                                                                                \
+    private:                                                                                                                      \
+        using fields = decltype(tuple_pop_back(Serialisable_Fields_##identifier{}));                                              \
+        using unoptimised_ops = Operations<fields>::type;                                                                         \
+    public:                                                                                                                       \
+        using ops = decltype(optimise(unoptimised_ops{}));                                                                        \
+    };                                                                                                                            \
+    }
+
+#pragma endregion
+
+#pragma region Interface
+
+template <typename T>
+void serialise(const T &object, std::vector<std::byte> &buffer) {
+    serialisation::serialise_inner<0>(object, buffer);
+}
+
 template <typename T>
 T deserialise(const std::vector<std::byte> &buffer) {
     T object{};
-    deserialise_inner<0>(buffer, object, 0);
+    serialisation::deserialise_inner<0>(buffer, object, 0);
     return object;
 }
 
@@ -328,18 +316,18 @@ enum class Status {
     X(##SERIALISATION_struct_name, int32_t, offset)    \
     X(##SERIALISATION_struct_name, std::string, string)
 
-DEFINE_STRUCT(Something, SOMETHING_FIELDS)
+SERIALISABLE_STRUCT(Something, SOMETHING_FIELDS)
 
 #define NAMED_VECTOR_OF_SOMETHINGS_FIELDS(SERIALISATION_struct_name, X) \
     X(##SERIALISATION_struct_name, std::string, name)                   \
-    X(##SERIALISATION_struct_name, std::vector<Serialisation_Something>, somethings)
+    X(##SERIALISATION_struct_name, std::vector<Serialisable_Something>, somethings)
 
-DEFINE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELDS)
+SERIALISABLE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELDS)
 
 #pragma endregion
 
 void serialise_something() {
-    Serialisation_Something something;
+    Serialisable_Something something;
     something.status = Status::One;
     something.number = 4;
     something.value = 2llu;
@@ -349,13 +337,13 @@ void serialise_something() {
     std::vector<std::byte> buffer;
     serialise(something, buffer);
 
-    Serialisation_Something deserialised_something = deserialise<Serialisation_Something>(buffer);
+    Serialisable_Something deserialised_something = deserialise<Serialisable_Something>(buffer);
 
     assert(std::memcmp(&something, &deserialised_something, 20) == 0);
     assert(something.string == deserialised_something.string);
 }
 
-Serialisation_Named_Vector_Of_Somethings generate_named_vector_of_somethings() {
+Serialisable_Named_Vector_Of_Somethings generate_named_vector_of_somethings() {
     std::random_device random_device;
     std::default_random_engine random_engine(random_device());
     std::uniform_int_distribution<int32_t> i_distribution(INT32_MIN, INT32_MAX);
@@ -370,11 +358,11 @@ Serialisation_Named_Vector_Of_Somethings generate_named_vector_of_somethings() {
         return string;
     };
 
-    Serialisation_Named_Vector_Of_Somethings named_vector_of_somethings;
+    Serialisable_Named_Vector_Of_Somethings named_vector_of_somethings;
     named_vector_of_somethings.somethings.resize(50);
     named_vector_of_somethings.name = generate_string();
     std::ranges::generate(named_vector_of_somethings.somethings, [&]() {
-        Serialisation_Something s;
+        Serialisable_Something s;
         s.status = Status::One;
         s.number = i_distribution(random_engine);
         s.offset = i_distribution(random_engine);
@@ -389,16 +377,16 @@ void serialise_named_vector_of_somethings() {
     auto object = generate_named_vector_of_somethings();
     std::vector<std::byte> buffer;
     serialise(object, buffer);
-    auto deserialised = deserialise<Serialisation_Named_Vector_Of_Somethings>(buffer);
+    auto deserialised = deserialise<Serialisable_Named_Vector_Of_Somethings>(buffer);
 
     std::println("breakpoint here");
 }
 
 int main() {
-    using T = Serialisation_Something;
-    static_assert(op_count<T> == 2);
-    static_assert(std::derived_from<op_for<T, 0>, Memcpy<0, 20>>);
-    static_assert(std::derived_from<op_for<T, 1>, Copy_String<24>>);
+    using T = Serialisable_Something;
+    static_assert(serialisation::op_count<T> == 2);
+    static_assert(std::derived_from<serialisation::op_for<T, 0>, serialisation::Memcpy<0, 20>>);
+    static_assert(std::derived_from<serialisation::op_for<T, 1>, serialisation::Copy_String<24>>);
 
     serialise_something();
     serialise_named_vector_of_somethings();
