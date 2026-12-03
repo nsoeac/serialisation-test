@@ -1,11 +1,46 @@
 #include <string>
 
+#pragma region Input ops
+
+template <size_t Source_Offset, size_t Byte_Count>
+struct Memcpy {
+    static constexpr size_t source_offset = Source_Offset;
+    static constexpr size_t byte_count = Byte_Count;
+};
+
+template <size_t Source_Offset>
+struct Copy_String {
+    static constexpr size_t source_offset = Source_Offset;
+};
+
+template <typename Field_Type, size_t Offset>
+struct Field_Operation;
+
+template <typename Field_Type, size_t Offset>
+    requires std::is_integral_v<Field_Type> || std::is_enum_v<Field_Type>
+struct Field_Operation<Field_Type, Offset> {
+    using op = Memcpy<Offset, sizeof(Field_Type)>;
+};
+
+template <size_t Offset>
+struct Field_Operation<std::monostate, Offset> {
+    using op = std::monostate;
+};
+
+template <size_t Offset>
+struct Field_Operation<std::string, Offset> {
+    using op = Copy_String<Offset>;
+};
+
+#pragma endregion
+
 #pragma region Macros
 
 template <typename Type, typename Field_Type, Field_Type Type::*Pointer, size_t Offset>
 struct Field {
     using type = Type;
     using field_type = Field_Type;
+    using op = Field_Operation<Field_Type, Offset>;
     static constexpr field_type type::*pointer = Pointer;
     static constexpr size_t offset = Offset;
 
