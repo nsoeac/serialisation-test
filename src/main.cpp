@@ -207,11 +207,6 @@ struct Field {
 
 #pragma region Input format
 
-template <typename Field, typename... Fields>
-consteval auto get_input_format(std::tuple<Field, Fields...>) {
-    static_assert(!std::is_same_v<Field, std::monostate>); // Assert that the struct has fields.
-}
-
 template <typename T>
 struct Input_Format {
     using fields = Serialisation_Fields<T>::type;
