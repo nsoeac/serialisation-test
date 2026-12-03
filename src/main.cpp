@@ -18,6 +18,7 @@ struct Static_Buffer : Static_Buffer_Tag {
 
 struct Dynamic_Buffer : Dynamic_Buffer_Tag {
     Static_Buffer<sizeof(size_t)> size;
+    size_t count = 0;
     std::vector<std::byte> buffer;
 };
 
@@ -196,6 +197,27 @@ struct Serialisation_State {
     state_type state;
 };
 
+template <size_t N>
+void write_integer(Static_Buffer<N> &field_state, std::vector<std::byte> &buffer, const void *field_data) {
+    const size_t remaining_bytes = field_state.size - field_state.count;
+    const size_t old_buffer_size = buffer.size();
+    buffer.resize(buffer.size() + remaining_bytes);
+    std::memcpy(buffer.data() + old_buffer_size, reinterpret_cast<const std::byte *>(field_data) + field_state.size - remaining_bytes, remaining_bytes);
+    field_state.count += remaining_bytes;
+
+    std::println("Wrote {} bytes of data", remaining_bytes);
+}
+
+void write_string(Dynamic_Buffer &field_state, std::vector<std::byte> &buffer, const std::string &field_data) {
+    const size_t remaining_bytes = field_data.size() - field_state.count;
+    const size_t old_buffer_size = buffer.size();
+    buffer.resize(buffer.size() + remaining_bytes);
+    std::memcpy(buffer.data() + old_buffer_size, reinterpret_cast<const std::byte *>(field_data.data()) + field_state.count, remaining_bytes);
+    field_state.count += remaining_bytes;
+
+    std::println("Wrote {} bytes of string data", remaining_bytes);
+}
+
 template <size_t N, typename T>
 bool serialise_field(Serialisation_State<T> &state, const T &object, std::vector<std::byte> &buffer) {
     using field = std::tuple_element_t<N, typename Serialisation_State<T>::fields_type>;
@@ -207,11 +229,32 @@ bool serialise_field(Serialisation_State<T> &state, const T &object, std::vector
             return true;
         }
 
-        const size_t remaining_bytes = field_state.size - field_state.count;
-        const size_t old_buffer_size = buffer.size();
-        buffer.resize(buffer.size() + remaining_bytes);
         const auto &field_data = field::get(object);
-        std::memcpy(buffer.data() + old_buffer_size, reinterpret_cast<const std::byte *>(&field_data) + field_state.size - remaining_bytes, remaining_bytes);
+        write_integer(field_state, buffer, &field_data);
+
+        return field_state.count == field_state.size;
+    } else if constexpr (std::is_same_v<typename field::type, std::string>) {
+        Static_Buffer<sizeof(size_t)> &length_state = std::get<N>(state.state).state.size;
+
+        const std::string &field_data = field::get(object);
+        const size_t length = field_data.size();
+
+        if (length_state.count != length_state.size) {
+            write_integer(length_state, buffer, &length);
+
+            if (length_state.count != length_state.size) {
+                return false;
+            }
+        }
+
+        Dynamic_Buffer &field_state = std::get<N>(state.state).state;
+
+        if (field_state.count == length) {
+            return true;
+        } else {
+            write_string(field_state, buffer, field_data);
+            return field_state.count == length;
+        }
     }
 }
 
@@ -224,6 +267,9 @@ std::vector<std::byte> serialise(const T &object) {
     std::vector<std::byte> buffer;
 
     serialise_field<0>(state, object, buffer);
+    serialise_field<1>(state, object, buffer);
+    serialise_field<2>(state, object, buffer);
+    serialise_field<3>(state, object, buffer);
 
     return buffer;
 }
