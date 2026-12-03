@@ -245,7 +245,6 @@ void copy(const auto &object, std::vector<std::byte> &buffer) {
         raw_copy(string.data(), destination, string.size());
     } else if constexpr (std::derived_from<op, Vector_Of_Tag>) {
         using value_type = op::value_type;
-        using subobject_ops = Input_Format<value_type>::ops;
         const std::vector<value_type> &vector = *reinterpret_cast<const std::vector<value_type> *>(reinterpret_cast<const std::byte *>(&object) + op::source_offset);
         for (const value_type &subobject : vector) {
             serialise_inner<0>(subobject, buffer);
@@ -270,6 +269,9 @@ void serialise(const T &object, std::vector<std::byte> &buffer) {
     serialise_inner<0>(object, buffer);
 }
 
+template <typename T, size_t Op_Number>
+size_t deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t byte_offset);
+
 template <typename op, typename T>
 size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
     if constexpr (std::derived_from<op, Memcpy_Tag>) {
@@ -286,19 +288,29 @@ size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset)
         string.resize(string_size);
         std::memcpy(string.data(), source, string_size);
         return byte_offset += sizeof(string_size) + string_size;
+    } else if constexpr (std::derived_from<op, Vector_Of_Tag>) {
+        using value_type = op::value_type;
+        std::vector<value_type> &vector = *reinterpret_cast<std::vector<value_type> *>(reinterpret_cast<std::byte *>(&object) + op::source_offset);
+        while (byte_offset < buffer.size()) {
+            value_type subobject;
+            byte_offset = deserialise_inner<value_type, 0>(buffer, subobject, byte_offset);
+            vector.push_back(std::move(subobject));
+        }
+        return byte_offset;
     } else {
         assert(false); // Unrecognised op.
     }
 }
 
 template <typename T, size_t Op_Number>
-void deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
+size_t deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
     using ops = Input_Format<std::remove_cvref_t<decltype(object)>>::ops;
     using op = std::tuple_element_t<Op_Number, ops>;
     byte_offset = read<op>(buffer, object, byte_offset);
     if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
-        deserialise_inner<T, Op_Number + 1>(buffer, object, byte_offset);
+        byte_offset = deserialise_inner<T, Op_Number + 1>(buffer, object, byte_offset);
     }
+    return byte_offset;
 }
 
 template <typename T>
@@ -385,6 +397,7 @@ void serialise_named_vector_of_somethings() {
     auto object = generate_named_vector_of_somethings();
     std::vector<std::byte> buffer;
     serialise(object, buffer);
+    auto deserialised = deserialise<Serialisation_Named_Vector_Of_Somethings>(buffer);
 
     std::println("breakpoint here");
 }
