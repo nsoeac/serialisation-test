@@ -3,8 +3,15 @@
 #include <cassert>
 #include <algorithm>
 #include <stdexcept>
+#include <random>
+#include <print>
 
 #pragma region Meta
+
+template <typename T>
+struct Serialisation_Fields {
+    static constexpr bool serialisable = false;
+};
 
 template <typename T, typename... Ts>
 consteval auto append_type_to_tuple(std::tuple<Ts...>, T) {
@@ -43,6 +50,15 @@ consteval auto prepend_type_to_tuple(std::tuple<T, Ts...> tuple, auto new_first_
 
 #pragma region Input ops
 
+template <typename T>
+concept Innately_Serialisable = std::is_integral_v<T> || std::is_enum_v<T> || std::is_same_v<T, std::string>;
+
+template <typename T>
+concept Explicitly_Serialisable = Serialisation_Fields<T>::serialisable;
+
+template <typename T>
+concept Serialisable = Innately_Serialisable<T> || Explicitly_Serialisable<T>;
+
 struct Memcpy_Tag {};
 
 template <size_t Source_Offset, size_t Byte_Count>
@@ -58,6 +74,14 @@ struct Copy_String : Copy_String_Tag {
     static constexpr size_t source_offset = Source_Offset;
 };
 
+struct Vector_Of_Tag {};
+
+template <size_t Source_Offset, typename Value_Type>
+struct Vector_Of : Vector_Of_Tag {
+    static constexpr size_t source_offset = Source_Offset;
+    using value_type = Value_Type;
+};
+
 template <typename Field_Type, size_t Offset>
 struct Field_Operation;
 
@@ -70,6 +94,13 @@ struct Field_Operation<Field_Type, Offset> {
 template <size_t Offset>
 struct Field_Operation<std::string, Offset> {
     using type = Copy_String<Offset>;
+};
+
+template <typename Field_Type, size_t Offset>
+    requires std::ranges::contiguous_range<Field_Type>
+struct Field_Operation<Field_Type, Offset> {
+    using type = Vector_Of<Offset, typename Field_Type::value_type>;
+    static_assert(Serialisable<typename Field_Type::value_type>);
 };
 
 template <typename Operations>
@@ -153,9 +184,6 @@ struct Field {
     }
 };
 
-template <typename T>
-struct Serialisation_Fields;
-
 #define DEFINE_FIELD(identifier, field_type, field_identifier) \
     field_type field_identifier;
 
@@ -171,6 +199,7 @@ struct Serialisation_Fields;
                                                                                                                               \
     template <>                                                                                                               \
     struct Serialisation_Fields<Serialisation_##identifier> {                                                                 \
+        static constexpr bool serialisable = true;                                                                            \
         using type = decltype(remove_last_type_from_tuple(Serialisation_Fields_##identifier{}));                              \
     };
 
@@ -192,29 +221,16 @@ struct Input_Format {
 
 #pragma endregion
 
-#pragma region User-defined type
-
-enum class Status {
-    Zero,
-    One,
-};
-
-#define SOMETHING_FIELDS(name, X) \
-    X(##name, Status, status)     \
-    X(##name, int, number)        \
-    X(##name, uint64_t, value)    \
-    X(##name, int32_t, offset)    \
-    X(##name, std::string, string)
-
-DEFINE_STRUCT(Something, SOMETHING_FIELDS)
-
-#pragma endregion
+#pragma region Interface
 
 // Returns new destination.
 std::byte *raw_copy(const void *source, std::byte *destination, size_t byte_count) {
     std::memcpy(destination, source, byte_count);
     return destination + byte_count;
 }
+
+template <size_t Op_Number>
+void serialise_inner(const auto &object, std::vector<std::byte> &buffer);
 
 template <typename op>
 void copy(const auto &object, std::vector<std::byte> &buffer) {
@@ -232,6 +248,13 @@ void copy(const auto &object, std::vector<std::byte> &buffer) {
         std::byte *destination = buffer.data() + old_buffer_size;
         destination = raw_copy(&string_size, destination, sizeof(string_size));
         raw_copy(string.data(), destination, string.size());
+    } else if constexpr (std::derived_from<op, Vector_Of_Tag>) {
+        using value_type = op::value_type;
+        using subobject_ops = Input_Format<value_type>::ops;
+        const std::vector<value_type> &vector = *reinterpret_cast<const std::vector<value_type> *>(reinterpret_cast<const std::byte *>(&object) + op::source_offset);
+        for (const value_type &subobject : vector) {
+            serialise_inner<0>(subobject, buffer);
+        }
     } else {
         assert(false); // Unrecognised op.
     }
@@ -290,25 +313,39 @@ T deserialise(const std::vector<std::byte> &buffer) {
     return object;
 }
 
-int main() {
-    using input_format = Input_Format<Serialisation_Something>;
-    using fields_type = input_format::fields;
-    static_assert(std::is_same_v<std::tuple_element_t<4, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
-    static_assert(std::tuple_size_v<fields_type> == 5);
+#pragma endregion
 
+#pragma region User-defined type
+
+enum class Status {
+    Zero,
+    One,
+};
+
+#define SOMETHING_FIELDS(SERIALISATION_struct_name, X) \
+    X(##SERIALISATION_struct_name, Status, status)     \
+    X(##SERIALISATION_struct_name, int, number)        \
+    X(##SERIALISATION_struct_name, uint64_t, value)    \
+    X(##SERIALISATION_struct_name, int32_t, offset)    \
+    X(##SERIALISATION_struct_name, std::string, string)
+
+DEFINE_STRUCT(Something, SOMETHING_FIELDS)
+
+#define NAMED_VECTOR_OF_SOMETHINGS_FIELDS(SERIALISATION_struct_name, X) \
+    X(##SERIALISATION_struct_name, std::string, name)                   \
+    X(##SERIALISATION_struct_name, std::vector<Serialisation_Something>, somethings)
+
+DEFINE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELDS)
+
+#pragma endregion
+
+void serialise_something() {
     Serialisation_Something something;
     something.status = Status::One;
     something.number = 4;
     something.value = 2llu;
     something.offset = 3;
     something.string = "Hello, World!";
-
-    using T = Serialisation_Something;
-    using ops = Input_Format<T>::ops;
-
-    static_assert(std::tuple_size_v<ops> == 2);
-    static_assert(std::same_as<std::tuple_element_t<0, ops>, Memcpy<0, 20>>);
-    static_assert(std::same_as<std::tuple_element_t<1, ops>, Copy_String<24>>);
 
     std::vector<std::byte> buffer;
     serialise(something, buffer);
@@ -317,4 +354,57 @@ int main() {
 
     assert(std::memcmp(&something, &deserialised_something, 20) == 0);
     assert(something.string == deserialised_something.string);
+}
+
+Serialisation_Named_Vector_Of_Somethings generate_named_vector_of_somethings() {
+    std::random_device random_device;
+    std::default_random_engine random_engine(random_device());
+    std::uniform_int_distribution<int32_t> i_distribution(INT32_MIN, INT32_MAX);
+    std::uniform_int_distribution<uint64_t> ull_distribution(0, UINT64_MAX);
+    std::uniform_int_distribution<size_t> string_length_distribution(32, 64);
+    std::uniform_int_distribution<short> char_distribution('a', 'z');
+
+    auto generate_string = [&]() {
+        std::string string;
+        string.resize(string_length_distribution(random_engine));
+        std::ranges::generate(string, [&]() { return static_cast<char>(char_distribution(random_engine)); });
+        return string;
+    };
+
+    Serialisation_Named_Vector_Of_Somethings named_vector_of_somethings;
+    named_vector_of_somethings.somethings.resize(50);
+    named_vector_of_somethings.name = generate_string();
+    std::ranges::generate(named_vector_of_somethings.somethings, [&]() {
+        Serialisation_Something s;
+        s.status = Status::One;
+        s.number = i_distribution(random_engine);
+        s.offset = i_distribution(random_engine);
+        s.value = ull_distribution(random_engine);
+        s.string = generate_string();
+        return s;
+    });
+    return named_vector_of_somethings;
+}
+
+void serialise_named_vector_of_somethings() {
+    auto object = generate_named_vector_of_somethings();
+    std::vector<std::byte> buffer;
+    serialise(object, buffer);
+
+    std::println("breakpoint here");
+}
+
+int main() {
+    using input_format = Input_Format<Serialisation_Something>;
+    using fields_type = input_format::fields;
+    static_assert(std::is_same_v<std::tuple_element_t<4, fields_type>, Field<Serialisation_Something, std::string, &Serialisation_Something::string, offsetof(Serialisation_Something, string)>>);
+    static_assert(std::tuple_size_v<fields_type> == 5);
+    using T = Serialisation_Something;
+    using ops = Input_Format<T>::ops;
+    static_assert(std::tuple_size_v<ops> == 2);
+    static_assert(std::same_as<std::tuple_element_t<0, ops>, Memcpy<0, 20>>);
+    static_assert(std::same_as<std::tuple_element_t<1, ops>, Copy_String<24>>);
+
+    serialise_something();
+    serialise_named_vector_of_somethings();
 }
