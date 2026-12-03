@@ -252,6 +252,44 @@ void serialise(const T &object, std::vector<std::byte> &buffer) {
     serialise_inner<0>(object, buffer);
 }
 
+template <typename op, typename T>
+size_t read(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
+    if constexpr (std::derived_from<op, Memcpy_Tag>) {
+        const std::byte *source = buffer.data() + byte_offset;
+        std::byte *destination = reinterpret_cast<std::byte *>(&object) + op::source_offset;
+        std::memcpy(destination, source, op::byte_count);
+        return byte_offset += op::byte_count;
+    } else if constexpr (std::derived_from<op, Copy_String_Tag>) {
+        const std::byte *source = buffer.data() + byte_offset;
+        uint16_t string_size;
+        std::memcpy(&string_size, source, sizeof(string_size));
+        source += sizeof(string_size);
+        std::string &string = *reinterpret_cast<std::string *>(reinterpret_cast<std::byte *>(&object) + op::source_offset);
+        string.resize(string_size);
+        std::memcpy(string.data(), source, string_size);
+        return byte_offset += sizeof(string_size) + string_size;
+    } else {
+        assert(false); // Unrecognised op.
+    }
+}
+
+template <typename T, size_t Op_Number>
+void deserialise_inner(const std::vector<std::byte> &buffer, T &object, size_t byte_offset) {
+    using ops = Input_Format<std::remove_cvref_t<decltype(object)>>::ops;
+    using op = std::tuple_element_t<Op_Number, ops>;
+    byte_offset = read<op>(buffer, object, byte_offset);
+    if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
+        deserialise_inner<T, Op_Number + 1>(buffer, object, byte_offset);
+    }
+}
+
+template <typename T>
+T deserialise(const std::vector<std::byte> &buffer) {
+    T object{};
+    deserialise_inner<T, 0>(buffer, object, 0);
+    return object;
+}
+
 int main() {
     using input_format = Input_Format<Serialisation_Something>;
     using fields_type = input_format::fields;
@@ -275,5 +313,8 @@ int main() {
     std::vector<std::byte> buffer;
     serialise(something, buffer);
 
-    return 0;
+    Serialisation_Something deserialised_something = deserialise<Serialisation_Something>(buffer);
+
+    assert(std::memcmp(&something, &deserialised_something, 20) == 0);
+    assert(something.string == deserialised_something.string);
 }
