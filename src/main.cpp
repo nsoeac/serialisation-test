@@ -51,7 +51,7 @@ consteval auto prepend_type_to_tuple(std::tuple<T, Ts...> tuple, auto new_first_
 #pragma region Input ops
 
 template <typename T>
-concept Innately_Serialisable = std::is_integral_v<T> || std::is_enum_v<T> || std::is_same_v<T, std::string>;
+concept Innately_Serialisable = std::is_integral_v<T> || std::is_enum_v<T>;
 
 template <typename T>
 concept Explicitly_Serialisable = Serialisation_Fields<T>::serialisable;
