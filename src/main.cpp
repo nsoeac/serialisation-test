@@ -58,8 +58,16 @@ struct Field {
 #define DEFINE_MEMBER(struct_name, type, identifier) \
     Field<##struct_name, type, &##struct_name::##identifier>,
 
-#define DEFINE_STRUCT(struct_name, FIELDS) \
-    using SERIALISATION_FIELDS_##struct_name = std::tuple<FIELDS(struct_name, DEFINE_MEMBER) Empty_Field>;
+template <typename T>
+struct Serialiastion_Fields;
+
+#define DEFINE_STRUCT(struct_name, FIELDS)                                                                 \
+    using SERIALISATION_FIELDS_##struct_name = std::tuple<FIELDS(struct_name, DEFINE_MEMBER) Empty_Field>; \
+                                                                                                           \
+    template <>                                                                                            \
+    struct Serialiastion_Fields<##struct_name> {                                                           \
+        using type = SERIALISATION_FIELDS_##struct_name;                                                   \
+    };
 
 #define MY_STRUCT_FIELDS(struct_name, X) \
     X(##struct_name, Status, status)     \
@@ -146,10 +154,25 @@ consteval auto convert_fields(T) {
     return convert_unwrapped_fields(typename unwrapper::type{});
 }
 
+template <typename T>
+std::vector<std::byte> serialise(const T &object) {
+    using serialisation_fields_type = Serialiastion_Fields<T>::type;
+    static constexpr size_t field_count = std::tuple_size<serialisation_fields_type>::value;
+    return std::vector<std::byte>(field_count);
+}
+
 int main() {
     constexpr auto e = convert_fields(SERIALISATION_FIELDS_My_Struct{});
     using first_type = std::remove_cvref_t<decltype(std::get<1>(e))>;
     using second_type = std::remove_cvref_t<decltype(std::get<0>(e))>;
     static_assert(std::is_same_v<second_type, Dynamic_Buffer_Tag>);
     static_assert(first_type::size == 24);
+
+    My_Struct s;
+    s.value = 50;
+    s.offset = 30;
+    s.string = "Hello";
+    s.status = Status::Value;
+    std::vector<std::byte> serialised = serialise(s);
+    return 0;
 }
