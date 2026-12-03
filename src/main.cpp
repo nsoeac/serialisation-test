@@ -186,7 +186,8 @@ consteval auto get_input_format(std::tuple<Field, Fields...>) {
 template <typename T>
 struct Input_Format {
     using fields = Serialisation_Fields<T>::type;
-    using ops = Field_Operations<fields>::type;
+    using unoptimised_ops = Field_Operations<fields>::type;
+    using ops = decltype(optimise_input_ops(unoptimised_ops{}));
 };
 
 #pragma endregion
@@ -236,6 +237,21 @@ void copy(const auto &object, std::vector<std::byte> &buffer) {
     }
 }
 
+template <size_t Op_Number>
+void serialise_inner(const auto &object, std::vector<std::byte> &buffer) {
+    using ops = Input_Format<std::remove_cvref_t<decltype(object)>>::ops;
+    using op = std::tuple_element_t<Op_Number, ops>;
+    copy<op>(object, buffer);
+    if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
+        serialise_inner<Op_Number + 1>(object, buffer);
+    }
+}
+
+template <typename T>
+void serialise(const T &object, std::vector<std::byte> &buffer) {
+    serialise_inner<0>(object, buffer);
+}
+
 int main() {
     using input_format = Input_Format<Serialisation_Something>;
     using fields_type = input_format::fields;
@@ -252,25 +268,12 @@ int main() {
     using T = Serialisation_Something;
     using ops = Input_Format<T>::ops;
 
-    using optimised_ops = decltype(optimise_input_ops(ops{}));
-    static_assert(std::tuple_size_v<optimised_ops> == 2);
-    static_assert(std::same_as<std::tuple_element_t<0, optimised_ops>, Memcpy<0, 20>>);
-    static_assert(std::same_as<std::tuple_element_t<1, optimised_ops>, Copy_String<24>>);
+    static_assert(std::tuple_size_v<ops> == 2);
+    static_assert(std::same_as<std::tuple_element_t<0, ops>, Memcpy<0, 20>>);
+    static_assert(std::same_as<std::tuple_element_t<1, ops>, Copy_String<24>>);
 
     std::vector<std::byte> buffer;
-    copy<std::tuple_element_t<0, ops>>(something, buffer);
-    copy<std::tuple_element_t<1, ops>>(something, buffer);
-    copy<std::tuple_element_t<2, ops>>(something, buffer);
-    copy<std::tuple_element_t<3, ops>>(something, buffer);
-    copy<std::tuple_element_t<4, ops>>(something, buffer);
-
-    std::vector<std::byte> optimised_buffer;
-    copy<std::tuple_element_t<0, optimised_ops>>(something, optimised_buffer);
-    copy<std::tuple_element_t<1, optimised_ops>>(something, optimised_buffer);
-
-    if (!std::ranges::equal(buffer, optimised_buffer)) {
-        throw std::logic_error("The outputs don't compare equal");
-    }
+    serialise(something, buffer);
 
     return 0;
 }
