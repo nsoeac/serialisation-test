@@ -220,13 +220,19 @@ private:
             const size_t requested = byte_count - bytes_to_skip;
             const size_t bytes_to_read = std::min(remaining, requested);
 
-            std::memcpy(data, std::to_address(head), bytes_to_read);
+            std::println("In additino to source offset, adding offset of {} to {}-byte read", bytes_to_skip, bytes_to_read);
+
+            std::memcpy(reinterpret_cast<std::byte *>(data) + bytes_to_skip, std::to_address(head), bytes_to_read);
 
             std::advance(head, bytes_to_read);
             bytes_read += bytes_to_read;
             bytes_to_skip = 0;
+
+            std::println("\t(bytes read is now {} and bytes to skip is now {})", bytes_read, bytes_to_skip);
+
             return remaining >= requested;
         } else {
+            std::println("Skipping {} bytes", byte_count);
             bytes_to_skip -= byte_count;
             return true;
         }
@@ -235,12 +241,16 @@ private:
     template <size_t Op_Number, typename T_, typename Op = op_for<T_, Op_Number>>
     [[nodiscard]] bool read(T_ &object) {
         if constexpr (Op::tag == Tag::Memcpy) {
+            std::println("\tMemcpy {}", Op::byte_count);
+
             std::byte *destination = reinterpret_cast<std::byte *>(&object) + Op::source_offset;
 
             if (!copy_bytes(destination, Op::byte_count)) {
                 return false;
             }
         } else if constexpr (Op::tag == Tag::Copy_String) {
+            std::println("\tString");
+
             std::string &string = *reinterpret_cast<std::string *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
 
             if (string.size() > std::numeric_limits<uint16_t>::max()) {
@@ -250,7 +260,10 @@ private:
             uint16_t string_size = static_cast<uint16_t>(string.size());
 
             if (!copy_bytes(&string_size, sizeof(uint16_t))) {
+                std::println("String size read failed");
                 return false;
+            } else {
+                std::println("String size {} read", string_size);
             }
 
             // Won't reallocate if only one byte of the length is read.
@@ -291,7 +304,7 @@ private:
             return false;
         }
 
-        if constexpr (op_count<T> < Op_Number - 1) {
+        if constexpr (Op_Number + 1 < op_count<T>) {
             if (!read<Op_Number + 1>(object)) {
                 return false;
             }
@@ -308,6 +321,8 @@ public:
         bytes_read{ previous_result.bytes_read } {}
 
     [[nodiscard]] Deserialise_Result<T> deserialise() {
+        std::println("Deserialising with state: bytes to skip {} bytes read {} and buffer size {}", bytes_to_skip, bytes_read, buffer.size());
+
         bool result = deserialise_inner<0>(value);
         return { std::move(value), bytes_read, result };
     }
@@ -426,7 +441,7 @@ private:
 
         // TODO: Use the dispatch trick to make the op number a compile-time constant otherwise this is going to recurse for each op.
 
-        if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
+        if constexpr (Op_Number + 1 < std::tuple_size_v<ops>) {
             if (!serialise_inner<Op_Number + 1>(object)) {
                 return false;
             }
@@ -539,6 +554,9 @@ void test_fully_serialising_something(const Serialisable_Something &something) {
     buffer.resize(serialise_result.bytes_read());
 
     auto deserialise_result = deserialise<Serialisable_Something>(buffer);
+
+    std::println("DESERIALISING SOMETHING");
+
     Serialisable_Something deserialised_something = deserialise_result.extract_value();
 
     assert(std::memcmp(&something, &deserialised_something, 20) == 0);
@@ -574,9 +592,10 @@ void test_partially_serialising_something(const Serialisable_Something &somethin
             if (deserialise_result.complete()) {
                 break;
             } else {
-                std::println("Deserialising for buffer size {} - moving sliding window", buffer_size);
-                const size_t offset = read_span.data() - buffer.data();
-                read_span = { buffer.begin() + offset, buffer_size };
+                const size_t offset = read_span.data() - buffer.data() + buffer_size;
+                const size_t end = offset + buffer_size;
+                std::println("Deserialising for buffer size {} - moving sliding window to offset {}", buffer_size, offset);
+                read_span = { buffer.begin() + offset, buffer.begin() + std::min(buffer.size(), end) };
             }
         }
 
