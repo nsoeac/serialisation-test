@@ -284,10 +284,10 @@ private:
         } else if constexpr (Op::tag == Tag::Vector_Of) {
             auto &vector = *reinterpret_cast<std::vector<typename Op::value_type> *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
             for (size_t i = 0; std::distance(head, buffer.end()) > 0; ++i) {
-                if (bytes_to_skip > 0) {
+                if (i < vector.size()) {
                     typename Op::value_type &subobject = vector[i];
 
-                    if (!read<0>(subobject)) {
+                    if (!deserialise_inner<0>(subobject)) {
                         return false;
                     }
                 } else {
@@ -491,6 +491,7 @@ using Serialise_Result = serialisation::Serialise_Result;
 #define SERIALISABLE_STRUCT(identifier, X_FIELDS)                                                                                 \
     struct Serialisable_##identifier {                                                                                            \
         X_FIELDS(type, SERIALISABLE_FIELD)                                                                                        \
+        bool operator==(const Serialisable_##identifier &) const = default;                                                       \
     };                                                                                                                            \
                                                                                                                                   \
     namespace serialisation {                                                                                                     \
@@ -570,8 +571,28 @@ void test_fully_serialising_something(const Serialisable_Something &something) {
 
     Serialisable_Something deserialised_something = deserialise_result.extract_value();
 
-    assert(std::memcmp(&something, &deserialised_something, 20) == 0);
-    assert(something.string == deserialised_something.string);
+    assert(something == deserialised_something);
+}
+
+template <typename T>
+T deserialise_incrementally(const std::vector<std::byte> &buffer, size_t increment) {
+    assert(increment > 0);
+
+    std::span<const std::byte> read_span{ buffer.begin(), increment };
+    Deserialise_Result<T> deserialise_result;
+    while (true) {
+        deserialise_result = deserialise<T>(read_span, std::move(deserialise_result));
+        if (deserialise_result.complete()) {
+            break;
+        } else {
+            const size_t offset = read_span.data() - buffer.data() + increment;
+            const size_t end = offset + increment;
+            std::println("Deserialising for buffer size {} - moving sliding window to offset {}", increment, offset);
+            read_span = { buffer.begin() + offset, buffer.begin() + std::min(buffer.size(), end) };
+        }
+    }
+
+    return deserialise_result.extract_value();
 }
 
 void test_partially_serialising_something(const Serialisable_Something &something) {
@@ -596,25 +617,8 @@ void test_partially_serialising_something(const Serialisable_Something &somethin
             }
         }
 
-        std::span<const std::byte> read_span{ buffer.begin(), buffer_size };
-        Deserialise_Result<Serialisable_Something> deserialise_result;
-        while (true) {
-            deserialise_result = deserialise<Serialisable_Something>(read_span, std::move(deserialise_result));
-            if (deserialise_result.complete()) {
-                break;
-            } else {
-                const size_t offset = read_span.data() - buffer.data() + buffer_size;
-                const size_t end = offset + buffer_size;
-                std::println("Deserialising for buffer size {} - moving sliding window to offset {}", buffer_size, offset);
-                read_span = { buffer.begin() + offset, buffer.begin() + std::min(buffer.size(), end) };
-            }
-        }
-
-        Serialisable_Something deserialised_something = deserialise_result.extract_value();
-
-        assert(std::memcmp(&something, &deserialised_something, 20) == 0);
-        assert(something.string == deserialised_something.string);
-
+        Serialisable_Something deserialised_something = deserialise_incrementally<Serialisable_Something>(buffer, buffer_size);
+        assert(something == deserialised_something);
         if (buffer.size() == buffer_size) {
             break;
         }
@@ -673,9 +677,13 @@ void serialise_named_vector_of_somethings() {
     result = serialise(object, remaining_span, std::move(result));
     print_serialise_result("Named_Vector_Of_Somethings", result);
 
-    std::vector<std::byte> deserialise_buffer;
-    deserialise_buffer.assign_range(std::span<std::byte>{ buffer.data(), result.bytes_read() });
-    auto deserialised = deserialise<Serialisable_Named_Vector_Of_Somethings>(deserialise_buffer).extract_value();
+    buffer.resize(result.bytes_read());
+
+    auto deserialised = deserialise<Serialisable_Named_Vector_Of_Somethings>(buffer).extract_value();
+    assert(deserialised == object);
+
+    auto incrementally = deserialise_incrementally<Serialisable_Named_Vector_Of_Somethings>(buffer, 64);
+    assert(incrementally == object);
 
     std::println("breakpoint here");
 }
