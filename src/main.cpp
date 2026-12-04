@@ -8,29 +8,6 @@
 #include <ranges>
 #include <span>
 
-template <typename T>
-struct Deserialisation_Result {
-private:
-    T value;
-    size_t bytes_read;
-    bool complete;
-public:
-    Deserialisation_Result(T &&value, size_t bytes_read, bool complete) :
-        value{ std::move(value) },
-        bytes_read{ bytes_read },
-        complete{ complete } {}
-
-    bool is_complete() const {
-        return complete;
-    }
-
-    T get_value() {
-        assert(complete);
-        complete = false;
-        return std::move(value);
-    }
-};
-
 namespace serialisation {
 
 #pragma region Tuple
@@ -199,7 +176,38 @@ template <typename R>
 concept Range = std::ranges::contiguous_range<R> && std::ranges::sized_range<R> && std::same_as<std::ranges::range_value_t<R>, std::byte>;
 
 template <typename T, Range R>
-struct Deserialisation_State {
+struct Deserialise_State;
+
+template <typename T>
+struct Deserialise_Result {
+private:
+    friend Deserialise_State;
+
+    T value{};
+    size_t bytes_read = 0;
+    bool complete_ = false;
+public:
+    Deserialise_Result() = default;
+
+    Deserialise_Result(T &&value, size_t bytes_read, bool complete) :
+        value{ std::move(value) },
+        bytes_read{ bytes_read },
+        complete_{ complete } {}
+
+    bool complete() const noexcept {
+        return complete_;
+    }
+
+    T extract_value() {
+        assert(complete_);
+        complete_ = false;
+        return std::move(value);
+    }
+};
+
+template <typename T, Range R>
+struct Deserialise_State {
+private:
     const R &buffer;
     std::ranges::const_iterator_t<R> head;
     T value;
@@ -278,7 +286,7 @@ struct Deserialisation_State {
     }
 
     template <size_t Op_Number, typename T>
-    [[nodiscard]] bool deserialise_inner(T& object) {
+    [[nodiscard]] bool deserialise_inner(T &object) {
         if (!read<Op_Number>(object)) {
             return false;
         }
@@ -291,32 +299,54 @@ struct Deserialisation_State {
 
         return true;
     }
-
-    [[nodiscard]] Deserialisation_Result<T> deserialise() {
-        bool result = deserialise_inner<0>(value);
-        return Deserialisation_Result{ std::move(value), bytes_read, result };
-    }
-
-    Deserialisation_State(const R &buffer, T &&value, size_t bytes_read) :
+public:
+    Deserialise_State(const R &buffer, Deserialise_Result<T> &&previous_result) :
         buffer{ buffer },
         head{ buffer.begin() },
-        value{ std::move(value) },
-        bytes_to_skip{ bytes_read },
-        bytes_read{ bytes_read } {}
+        value{ std::move(previous_result.value) },
+        bytes_to_skip{ previous_result.bytes_read },
+        bytes_read{ previous_result.bytes_read } {}
+
+    [[nodiscard]] Deserialise_Result<T> deserialise() {
+        bool result = deserialise_inner<0>(value);
+        return { std::move(value), bytes_read, result };
+    }
 };
 
 template <Range R>
-struct Serialisation_State {
+struct Serialise_State;
+
+struct Serialise_Result {
+private:
+    friend Serialise_State;
+
+    size_t bytes_read_ = 0;
+    bool complete_ = false;
+public:
+    Serialise_Result() = default;
+
+    Serialise_Result(size_t bytes_read, bool finished) noexcept :
+        bytes_read_{ bytes_read },
+        complete_{ finished } {}
+
+    bool complete() const noexcept {
+        return complete_;
+    }
+
+    size_t bytes_read() const noexcept {
+        // It's an error to get the number of bytes read (e.g. to resize a range) when the serialisation is not complete.
+        assert(complete_);
+        return bytes_read_;
+    }
+};
+
+template <Range R>
+struct Serialise_State {
+private:
     R &buffer;
     std::ranges::iterator_t<R> head;
     size_t bytes_to_skip;
     size_t bytes_read;
-
-    Serialisation_State(R &buffer, size_t bytes_read) :
-        buffer{ buffer },
-        head{ buffer.begin() },
-        bytes_to_skip{ bytes_read },
-        bytes_read{ bytes_read } {}
 
     [[nodiscard]] bool copy_bytes(const void *data, size_t byte_count) {
         if (bytes_to_skip < byte_count) {
@@ -374,7 +404,7 @@ struct Serialisation_State {
         } else if constexpr (Op::tag == Tag::Vector_Of) {
             const auto &vector = *reinterpret_cast<const std::vector<typename Op::value_type> *>(reinterpret_cast<const std::byte *>(&object) + Op::source_offset);
             for (const Op::value_type &subobject : vector) {
-                if (!serialise<0>(subobject)) {
+                if (!serialise_inner<0>(subobject)) {
                     return false;
                 }
             }
@@ -386,7 +416,7 @@ struct Serialisation_State {
     }
 
     template <size_t Op_Number>
-    [[nodiscard]] bool serialise(const auto &object) {
+    [[nodiscard]] bool serialise_inner(const auto &object) {
         using ops = Serialisation<std::remove_cvref_t<decltype(object)>>::ops;
         using op = std::tuple_element_t<Op_Number, ops>;
 
@@ -397,16 +427,32 @@ struct Serialisation_State {
         // TODO: Use the dispatch trick to make the op number a compile-time constant otherwise this is going to recurse for each op.
 
         if constexpr (std::tuple_size_v<ops> < Op_Number - 1) {
-            if (!serialise<Op_Number + 1>(object)) {
+            if (!serialise_inner<Op_Number + 1>(object)) {
                 return false;
             }
         }
 
         return true;
     }
+public:
+    Serialise_State(R &buffer, Serialise_Result &&previous_result) :
+        buffer{ buffer },
+        head{ buffer.begin() },
+        bytes_to_skip{ previous_result.bytes_read_ },
+        bytes_read{ previous_result.bytes_read_ } {}
+
+    [[nodiscard]] Serialise_Result serialise(const auto &object) {
+        const bool result = serialise_inner<0>(object);
+        return { bytes_read, result };
+    }
 };
 
 }
+
+template <typename T>
+using Deserialise_Result = serialisation::Deserialise_Result<T>;
+
+using Serialise_Result = serialisation::Serialise_Result;
 
 #pragma region Macros
 
@@ -441,15 +487,14 @@ struct Serialisation_State {
 
 // Returns the number of bytes read including those previously read and whether serialisation finished.
 template <typename T, serialisation::Range R>
-[[nodiscard]] std::tuple<size_t, bool> serialise(const T &object, R &buffer, size_t bytes_read) {
-    serialisation::Serialisation_State<R> state{ buffer, bytes_read };
-    bool finished = state.template serialise<0>(object);
-    return std::make_tuple(state.bytes_read, finished);
+[[nodiscard]] Serialise_Result serialise(const T &object, R &buffer, Serialise_Result &&previous_result = {}) {
+    serialisation::Serialise_State<R> state{ buffer, std::move(previous_result) };
+    return state.serialise(object);
 }
 
 template <typename T, serialisation::Range R>
-[[nodiscard]] Deserialisation_Result<T> deserialise(const R &buffer, T &&object, size_t bytes_read) {
-    serialisation::Deserialisation_State<T, R> state{ buffer, std::move(object), bytes_read };
+[[nodiscard]] Deserialise_Result<T> deserialise(const R &buffer, Deserialise_Result<T> &&previous_result = {}) {
+    serialisation::Deserialise_State<T, R> state{ buffer, std::move(previous_result) };
     return state.deserialise();
 }
 
@@ -479,15 +524,74 @@ SERIALISABLE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELD
 
 #pragma endregion
 
-void print_serialise_result(std::string_view name, size_t bytes_read, bool finished) {
-    if (finished) {
-        std::println("Serialised all {} bytes of {}", bytes_read, name);
+void print_serialise_result(std::string_view name, Serialise_Result result) {
+    if (result.complete()) {
+        std::println("Serialised all {} bytes of {}", result.bytes_read(), name);
     } else {
-        std::println("Only serialised {} bytes of {}", bytes_read, name);
+        std::println("Only serialised some of {}", name);
     }
 }
 
-void serialise_something() {
+void test_fully_serialising_something(const Serialisable_Something &something) {
+    std::vector<std::byte> buffer(5'000);
+    Serialise_Result serialise_result = serialise(something, buffer);
+    print_serialise_result("Something", serialise_result);
+    buffer.resize(serialise_result.bytes_read());
+
+    auto deserialise_result = deserialise<Serialisable_Something>(buffer);
+    Serialisable_Something deserialised_something = deserialise_result.extract_value();
+
+    assert(std::memcmp(&something, &deserialised_something, 20) == 0);
+    assert(something.string == deserialised_something.string);
+}
+
+void test_partially_serialising_something(const Serialisable_Something &something) {
+    // In each instance pass buffers of increasing capacity until one succeeds first try.
+
+    for (size_t buffer_size = 1;; ++buffer_size) {
+        std::println("Trying to serialise Something with an initial buffer size of {}", buffer_size);
+
+        std::vector<std::byte> buffer(buffer_size);
+        std::span<std::byte> write_span{ buffer };
+        Serialise_Result result;
+        while (true) {
+            result = serialise(something, write_span, std::move(result));
+            print_serialise_result("Something", result);
+            if (result.complete()) {
+                buffer.resize(result.bytes_read());
+                break;
+            } else {
+                const size_t old_size = buffer.size();
+                buffer.resize(old_size * 2);
+                write_span = { buffer.begin() + old_size, buffer.end() };
+            }
+        }
+
+        std::span<const std::byte> read_span{ buffer.begin(), buffer_size };
+        Deserialise_Result<Serialisable_Something> deserialise_result;
+        while (true) {
+            deserialise_result = deserialise<Serialisable_Something>(read_span, std::move(deserialise_result));
+            if (deserialise_result.complete()) {
+                break;
+            } else {
+                std::println("Deserialising for buffer size {} - moving sliding window", buffer_size);
+                const size_t offset = read_span.data() - buffer.data();
+                read_span = { buffer.begin() + offset, buffer_size };
+            }
+        }
+
+        Serialisable_Something deserialised_something = deserialise_result.extract_value();
+
+        assert(std::memcmp(&something, &deserialised_something, 20) == 0);
+        assert(something.string == deserialised_something.string);
+
+        if (buffer.size() == buffer_size) {
+            break;
+        }
+    }
+}
+
+void test_something() {
     Serialisable_Something something;
     something.status = Status::One;
     something.number = 4;
@@ -495,18 +599,8 @@ void serialise_something() {
     something.offset = 3;
     something.string = "Hello, World!";
 
-    std::vector<std::byte> buffer;
-    buffer.resize(5'000);
-    auto [bytes_read, finished] = serialise(something, buffer, 0);
-    print_serialise_result("Something", bytes_read, finished);
-    assert(finished);
-    buffer.resize(bytes_read);
-    Deserialisation_Result<Serialisable_Something> result = deserialise<Serialisable_Something>(buffer, {}, 0);
-
-    assert(result.is_complete());
-    Serialisable_Something deserialised_something = result.get_value();
-    assert(std::memcmp(&something, &deserialised_something, 20) == 0);
-    assert(something.string == deserialised_something.string);
+    test_fully_serialising_something(something);
+    test_partially_serialising_something(something);
 }
 
 Serialisable_Named_Vector_Of_Somethings generate_named_vector_of_somethings() {
@@ -542,18 +636,16 @@ void serialise_named_vector_of_somethings() {
     auto object = generate_named_vector_of_somethings();
     std::vector<std::byte> buffer;
     buffer.resize(1'500);
-    auto [bytes_read, finished] = serialise(object, buffer, 0);
-    print_serialise_result("Named_Vector_Of_Somethings", bytes_read, finished);
+    Serialise_Result result = serialise(object, buffer);
+    print_serialise_result("Named_Vector_Of_Somethings", result);
     buffer.resize(3'000);
     std::span<std::byte> remaining_span{ buffer.begin() + 1'500, buffer.end() };
-    auto result = serialise(object, remaining_span, bytes_read);
-    bytes_read = std::get<0>(result);
-    finished = std::get<1>(result);
-    print_serialise_result("Named_Vector_Of_Somethings", bytes_read, finished);
+    result = serialise(object, remaining_span, std::move(result));
+    print_serialise_result("Named_Vector_Of_Somethings", result);
 
     std::vector<std::byte> deserialise_buffer;
-    deserialise_buffer.assign_range(std::span<std::byte>{ buffer.data(), bytes_read });
-    auto deserialised = deserialise<Serialisable_Named_Vector_Of_Somethings>(deserialise_buffer, {}, 0);
+    deserialise_buffer.assign_range(std::span<std::byte>{ buffer.data(), result.bytes_read() });
+    auto deserialised = deserialise<Serialisable_Named_Vector_Of_Somethings>(deserialise_buffer).extract_value();
 
     std::println("breakpoint here");
 }
@@ -564,6 +656,6 @@ int main() {
     static_assert(std::derived_from<serialisation::op_for<T, 0>, serialisation::Memcpy<0, 20>>);
     static_assert(std::derived_from<serialisation::op_for<T, 1>, serialisation::Copy_String<24>>);
 
-    serialise_something();
+    test_something();
     serialise_named_vector_of_somethings();
 }
