@@ -1,14 +1,19 @@
-#include <string>
-#include <vector>
 #include <cassert>
-#include <algorithm>
-#include <stdexcept>
-#include <random>
-#include <print>
-#include <ranges>
+#include <format>
 #include <span>
 
+#if defined(SERIALISATION_TEST_STANDALONE)
+#include <iostream>
+#endif
+
 namespace serialisation {
+
+template <typename... Ts>
+void print(const std::format_string<Ts...> &format_string, Ts &&...arguments) {
+#if defined(SERIALISATION_TEST_STANDALONE)
+    std::cout << std::format(format_string, std::forward<Ts>(arguments)...) << std::endl;
+#endif
+}
 
 #pragma region Tuple
 
@@ -215,7 +220,7 @@ template <typename T, Range R>
 struct Deserialise_State {
 private:
     const R &buffer;
-    std::ranges::const_iterator_t<R> head;
+    decltype(std::ranges::cbegin(std::declval<R &>())) head;
     T value;
     size_t bytes_read;
     size_t bytes_to_skip;
@@ -227,7 +232,7 @@ private:
             const size_t requested = byte_count - bytes_to_skip;
             const size_t bytes_to_read = std::min(remaining, requested);
 
-            std::println("In additino to source offset, adding offset of {} to {}-byte read", bytes_to_skip, bytes_to_read);
+            print("In additino to source offset, adding offset of {} to {}-byte read", bytes_to_skip, bytes_to_read);
 
             std::memcpy(reinterpret_cast<std::byte *>(data) + bytes_to_skip, std::to_address(head), bytes_to_read);
 
@@ -235,11 +240,11 @@ private:
             bytes_read += bytes_to_read;
             bytes_to_skip = 0;
 
-            std::println("\t(bytes read is now {} and bytes to skip is now {})", bytes_read, bytes_to_skip);
+            print("\t(bytes read is now {} and bytes to skip is now {})", bytes_read, bytes_to_skip);
 
             return remaining >= requested;
         } else {
-            std::println("Skipping {} bytes", byte_count);
+            print("Skipping {} bytes", byte_count);
             bytes_to_skip -= byte_count;
             return true;
         }
@@ -248,7 +253,7 @@ private:
     template <size_t Op_Number, typename T_, typename Op = op_for<T_, Op_Number>>
     [[nodiscard]] bool read(T_ &object) {
         if constexpr (Op::tag == Tag::Memcpy) {
-            std::println("\tMemcpy {}", Op::byte_count);
+            print("\tMemcpy {}", Op::byte_count);
 
             std::byte *destination = reinterpret_cast<std::byte *>(&object) + Op::source_offset;
 
@@ -256,7 +261,7 @@ private:
                 return false;
             }
         } else if constexpr (Op::tag == Tag::Copy_String) {
-            std::println("\tString");
+            print("\tString");
 
             std::string &string = *reinterpret_cast<std::string *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
 
@@ -265,7 +270,7 @@ private:
             }
 
             if (!copy_bytes(&stack, sizeof(uint16_t))) {
-                std::println("String size read failed");
+                print("String size read failed");
                 return false;
             }
 
@@ -273,7 +278,7 @@ private:
             static_assert(sizeof(stack) >= sizeof(string_size));
             std::memcpy(&string_size, stack, sizeof(string_size));
 
-            std::println("String size {} read", string_size);
+            print("String size {} read", string_size);
 
             // Won't reallocate if only one byte of the length is read.
             string.resize(string_size);
@@ -332,7 +337,7 @@ public:
     }
 
     [[nodiscard]] Deserialise_Result<T> deserialise() {
-        std::println("Deserialising with state: bytes to skip {} bytes read {} and buffer size {}", bytes_to_skip, bytes_read, buffer.size());
+        print("Deserialising with state: bytes to skip {} bytes read {} and buffer size {}", bytes_to_skip, bytes_read, buffer.size());
 
         bool can_complete = deserialise_inner<0>(value);
         return { std::move(value), bytes_read, stack, can_complete };
@@ -381,9 +386,9 @@ private:
             const size_t bytes_to_read = std::min(requested, remaining);
 
             if (bytes_to_read != requested) {
-                std::println("Reading {} bytes while {} were requested with {} to skip ", bytes_to_read, byte_count, bytes_to_skip);
+                print("Reading {} bytes while {} were requested with {} to skip ", bytes_to_read, byte_count, bytes_to_skip);
             } else {
-                std::println("Reading {} bytes while skipping {}", bytes_to_read, bytes_to_skip);
+                print("Reading {} bytes while skipping {}", bytes_to_read, bytes_to_skip);
             }
 
             const std::byte *source = reinterpret_cast<const std::byte *>(data) + bytes_to_skip;
@@ -396,7 +401,7 @@ private:
 
             return remaining >= requested;
         } else {
-            std::println("Skipping {} bytes", byte_count);
+            print("Skipping {} bytes", byte_count);
             bytes_to_skip -= byte_count;
         }
 
@@ -527,6 +532,8 @@ template <typename T, serialisation::Range R>
 
 #pragma endregion
 
+#include <random>
+
 #pragma region User-defined type
 
 enum class Status {
@@ -553,9 +560,9 @@ SERIALISABLE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELD
 
 void print_serialise_result(std::string_view name, Serialise_Result result) {
     if (result.complete()) {
-        std::println("Serialised all {} bytes of {}", result.bytes_read(), name);
+        serialisation::print("Serialised all {} bytes of {}", result.bytes_read(), name);
     } else {
-        std::println("Only serialised some of {}", name);
+        serialisation::print("Only serialised some of {}", name);
     }
 }
 
@@ -567,7 +574,7 @@ void test_fully_serialising_something(const Serialisable_Something &something) {
 
     auto deserialise_result = deserialise<Serialisable_Something>(buffer);
 
-    std::println("DESERIALISING SOMETHING");
+    serialisation::print("DESERIALISING SOMETHING");
 
     Serialisable_Something deserialised_something = deserialise_result.extract_value();
 
@@ -588,7 +595,7 @@ T deserialise_incrementally(const std::vector<std::byte> &buffer, size_t increme
             break;
         } else {
             assert(offset != end);
-            std::println("Deserialising for buffer size {} - moving sliding window to offset {}", increment, offset);
+            serialisation::print("Deserialising for buffer size {} - moving sliding window to offset {}", increment, offset);
             read_span = { buffer.begin() + offset, buffer.begin() + std::min(buffer.size(), end) };
         }
     }
@@ -600,7 +607,7 @@ void test_partially_serialising_something(const Serialisable_Something &somethin
     // In each instance pass buffers of increasing capacity until one succeeds first try.
 
     for (size_t buffer_size = 1;; ++buffer_size) {
-        std::println("Trying to serialise Something with an initial buffer size of {}", buffer_size);
+        serialisation::print("Trying to serialise Something with an initial buffer size of {}", buffer_size);
 
         std::vector<std::byte> buffer(buffer_size);
         std::span<std::byte> write_span{ buffer };
@@ -686,7 +693,7 @@ void serialise_named_vector_of_somethings() {
     auto incrementally = deserialise_incrementally<Serialisable_Named_Vector_Of_Somethings>(buffer, 64);
     assert(incrementally == object);
 
-    std::println("breakpoint here");
+    serialisation::print("breakpoint here");
 }
 
 int main() {
