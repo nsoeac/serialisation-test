@@ -178,6 +178,9 @@ concept Range = std::ranges::contiguous_range<R> && std::ranges::sized_range<R> 
 template <typename T, Range R>
 struct Deserialise_State;
 
+// This is used to store the string length which is the only thing we need to store on the stack.
+using Deserialise_Stack = std::byte[2];
+
 template <typename T>
 struct Deserialise_Result {
 private:
@@ -186,13 +189,16 @@ private:
     T value{};
     size_t bytes_read = 0;
     bool complete_ = false;
+    Deserialise_Stack stack;
 public:
     Deserialise_Result() = default;
 
-    Deserialise_Result(T &&value, size_t bytes_read, bool complete) :
+    Deserialise_Result(T &&value, size_t bytes_read, Deserialise_Stack stack, bool complete) :
         value{ std::move(value) },
         bytes_read{ bytes_read },
-        complete_{ complete } {}
+        complete_{ complete } {
+        std::memcpy(this->stack, stack, sizeof(stack));
+    }
 
     bool complete() const noexcept {
         return complete_;
@@ -213,6 +219,7 @@ private:
     T value;
     size_t bytes_read;
     size_t bytes_to_skip;
+    Deserialise_Stack stack;
 
     [[nodiscard]] bool copy_bytes(void *data, size_t byte_count) {
         if (bytes_to_skip < byte_count) {
@@ -257,14 +264,16 @@ private:
                 throw std::runtime_error(std::format("String size is greater than limit {}", std::numeric_limits<uint16_t>::max()));
             }
 
-            uint16_t string_size = static_cast<uint16_t>(string.size());
-
-            if (!copy_bytes(&string_size, sizeof(uint16_t))) {
+            if (!copy_bytes(&stack, sizeof(uint16_t))) {
                 std::println("String size read failed");
                 return false;
-            } else {
-                std::println("String size {} read", string_size);
             }
+
+            uint16_t string_size;
+            static_assert(sizeof(stack) >= sizeof(string_size));
+            std::memcpy(&string_size, stack, sizeof(string_size));
+
+            std::println("String size {} read", string_size);
 
             // Won't reallocate if only one byte of the length is read.
             string.resize(string_size);
@@ -318,13 +327,15 @@ public:
         head{ buffer.begin() },
         value{ std::move(previous_result.value) },
         bytes_to_skip{ previous_result.bytes_read },
-        bytes_read{ previous_result.bytes_read } {}
+        bytes_read{ previous_result.bytes_read } {
+        std::memcpy(stack, previous_result.stack, sizeof(stack));
+    }
 
     [[nodiscard]] Deserialise_Result<T> deserialise() {
         std::println("Deserialising with state: bytes to skip {} bytes read {} and buffer size {}", bytes_to_skip, bytes_read, buffer.size());
 
         bool result = deserialise_inner<0>(value);
-        return { std::move(value), bytes_read, result };
+        return { std::move(value), bytes_read, stack, result };
     }
 };
 
