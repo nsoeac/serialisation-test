@@ -9,18 +9,18 @@ enum class Status {
     One,
 };
 
-#define SOMETHING_FIELDS(SERIALISATION_struct_name, X) \
-    X(##SERIALISATION_struct_name, Status, status)     \
-    X(##SERIALISATION_struct_name, int, number)        \
-    X(##SERIALISATION_struct_name, uint64_t, value)    \
-    X(##SERIALISATION_struct_name, int32_t, offset)    \
-    X(##SERIALISATION_struct_name, std::string, string)
+#define SOMETHING_FIELDS(NAME, X) \
+    X(##NAME, Status, status)     \
+    X(##NAME, int, number)        \
+    X(##NAME, uint64_t, value)    \
+    X(##NAME, int32_t, offset)    \
+    X(##NAME, std::string, string)
 
 SERIALISABLE_STRUCT(Something, SOMETHING_FIELDS)
 
-#define NAMED_VECTOR_OF_SOMETHINGS_FIELDS(SERIALISATION_struct_name, X) \
-    X(##SERIALISATION_struct_name, std::string, name)                   \
-    X(##SERIALISATION_struct_name, std::vector<Serialisable_Something>, somethings)
+#define NAMED_VECTOR_OF_SOMETHINGS_FIELDS(NAME, X) \
+    X(##NAME, std::string, name)                   \
+    X(##NAME, std::vector<Serialisable_Something>, somethings)
 
 SERIALISABLE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELDS)
 

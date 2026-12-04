@@ -19,27 +19,9 @@ void print(const std::format_string<Ts...> &format_string, Ts &&...arguments) {
 
 #pragma region Tuple
 
-template <typename Result, size_t Index, size_t Size, typename Next_Type, typename... Others>
-consteval auto tuple_pop_back_inner() {
-    if constexpr (Index == Size - 1) {
-        return Result{};
-    } else {
-        using next_result = decltype(tuple_append(Result{}, Next_Type{}));
-        return tuple_pop_back_inner<next_result, Index + 1, Size, Others...>();
-    }
-}
-
 template <typename T, typename... Ts>
 consteval auto tuple_append(std::tuple<Ts...>, T) {
     return std::tuple_cat(std::tuple<Ts...>{}, std::tuple<T>{});
-}
-
-template <typename First_Type, typename... Rest>
-consteval auto tuple_pop_back(std::tuple<First_Type, Rest...>) {
-    static constexpr size_t size = std::tuple_size_v<std::tuple<First_Type, Rest...>>;
-    static_assert(size > 1);
-
-    return serialisation::tuple_pop_back_inner<std::tuple<First_Type>, 1, size, Rest...>();
 }
 
 template <typename T, typename... Ts>
@@ -320,13 +302,11 @@ private:
             return false;
         }
 
-        if constexpr (Op_Number + 1 < op_count<T>) {
-            if (!read<Op_Number + 1>(object)) {
-                return false;
-            }
+        if constexpr (Op_Number + 1 == op_count<T>) {
+            return true;
+        } else {
+            return read<Op_Number + 1>(object);
         }
-
-        return true;
     }
 public:
     Deserialise_State(const R &buffer, Deserialise_Result<T> &&previous_result) :
@@ -459,13 +439,11 @@ private:
 
         // TODO: Use the dispatch trick to make the op number a compile-time constant otherwise this is going to recurse for each op.
 
-        if constexpr (Op_Number + 1 < std::tuple_size_v<ops>) {
-            if (!serialise_inner<Op_Number + 1>(object)) {
-                return false;
-            }
+        if constexpr (Op_Number + 1 == std::tuple_size_v<ops>) {
+            return true;
+        } else {
+            return serialise_inner<Op_Number + 1>(object);
         }
-
-        return true;
     }
 public:
     Serialise_State(R &buffer, Serialise_Result &&previous_result) :
@@ -493,26 +471,26 @@ using Serialise_Result = serialisation::Serialise_Result;
     field_type field_identifier;
 
 #define SERIALISABLE_MEMBER(identifier, field_type, field_identifier) \
-    Field<field_type, offsetof(##identifier, ##field_identifier)>,
+    serialisation::Field<field_type, offsetof(##identifier, ##field_identifier)>{},
 
-#define SERIALISABLE_STRUCT(identifier, X_FIELDS)                                                                                 \
-    struct Serialisable_##identifier {                                                                                            \
-        X_FIELDS(type, SERIALISABLE_FIELD)                                                                                        \
-        bool operator==(const Serialisable_##identifier &) const = default;                                                       \
-    };                                                                                                                            \
-                                                                                                                                  \
-    namespace serialisation {                                                                                                     \
-    using Serialisable_Fields_##identifier = std::tuple<X_FIELDS(Serialisable_##identifier, SERIALISABLE_MEMBER) std::monostate>; \
-                                                                                                                                  \
-    template <>                                                                                                                   \
-    struct Serialisation<Serialisable_##identifier> {                                                                             \
-        static constexpr bool serialisable = true;                                                                                \
-    private:                                                                                                                      \
-        using fields = decltype(tuple_pop_back(Serialisable_Fields_##identifier{}));                                              \
-        using unoptimised_ops = Operations<fields>::type;                                                                         \
-    public:                                                                                                                       \
-        using ops = decltype(optimise(unoptimised_ops{}));                                                                        \
-    };                                                                                                                            \
+#define SERIALISABLE_STRUCT(identifier, X_FIELDS)                                                                              \
+    struct Serialisable_##identifier {                                                                                         \
+        X_FIELDS(type, SERIALISABLE_FIELD)                                                                                     \
+        bool operator==(const Serialisable_##identifier &) const = default;                                                    \
+    };                                                                                                                         \
+                                                                                                                               \
+    namespace serialisation {                                                                                                  \
+    using Serialisable_Fields_##identifier = decltype(std::tuple{ X_FIELDS(Serialisable_##identifier, SERIALISABLE_MEMBER) }); \
+                                                                                                                               \
+    template <>                                                                                                                \
+    struct Serialisation<Serialisable_##identifier> {                                                                          \
+        static constexpr bool serialisable = true;                                                                             \
+    private:                                                                                                                   \
+        using fields = Serialisable_Fields_##identifier;                                                                       \
+        using unoptimised_ops = Operations<fields>::type;                                                                      \
+    public:                                                                                                                    \
+        using ops = decltype(optimise(unoptimised_ops{}));                                                                     \
+    };                                                                                                                         \
     }
 
 #pragma endregion
