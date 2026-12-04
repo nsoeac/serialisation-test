@@ -188,25 +188,25 @@ private:
 
     T value{};
     size_t bytes_read = 0;
-    bool complete_ = false;
+    bool can_complete_ = false;
     Deserialise_Stack stack;
 public:
     Deserialise_Result() = default;
 
-    Deserialise_Result(T &&value, size_t bytes_read, Deserialise_Stack stack, bool complete) :
+    Deserialise_Result(T &&value, size_t bytes_read, Deserialise_Stack stack, bool can_complete) :
         value{ std::move(value) },
         bytes_read{ bytes_read },
-        complete_{ complete } {
+        can_complete_{ can_complete } {
         std::memcpy(this->stack, stack, sizeof(stack));
     }
 
-    bool complete() const noexcept {
-        return complete_;
+    bool can_complete() const noexcept {
+        return can_complete_;
     }
 
     T extract_value() {
-        assert(complete_);
-        complete_ = false;
+        assert(can_complete_);
+        can_complete_ = false;
         return std::move(value);
     }
 };
@@ -334,8 +334,8 @@ public:
     [[nodiscard]] Deserialise_Result<T> deserialise() {
         std::println("Deserialising with state: bytes to skip {} bytes read {} and buffer size {}", bytes_to_skip, bytes_read, buffer.size());
 
-        bool result = deserialise_inner<0>(value);
-        return { std::move(value), bytes_read, stack, result };
+        bool can_complete = deserialise_inner<0>(value);
+        return { std::move(value), bytes_read, stack, can_complete };
     }
 };
 
@@ -582,11 +582,12 @@ T deserialise_incrementally(const std::vector<std::byte> &buffer, size_t increme
     Deserialise_Result<T> deserialise_result;
     while (true) {
         deserialise_result = deserialise<T>(read_span, std::move(deserialise_result));
-        if (deserialise_result.complete()) {
+        const size_t offset = read_span.data() - buffer.data() + increment;
+        const size_t end = std::min(buffer.size(), offset + increment);
+        if (deserialise_result.can_complete() && end == buffer.size()) {
             break;
         } else {
-            const size_t offset = read_span.data() - buffer.data() + increment;
-            const size_t end = offset + increment;
+            assert(offset != end);
             std::println("Deserialising for buffer size {} - moving sliding window to offset {}", increment, offset);
             read_span = { buffer.begin() + offset, buffer.begin() + std::min(buffer.size(), end) };
         }
