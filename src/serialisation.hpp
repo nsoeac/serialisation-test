@@ -10,15 +10,12 @@
 
 namespace serialisation {
 
+#if defined(SERIALISATION_TEST_STANDALONE)
 template <typename... Ts>
 void print(const std::format_string<Ts...> &format_string, Ts &&...arguments) {
-#if defined(SERIALISATION_TEST_STANDALONE)
     std::cout << std::format(format_string, std::forward<Ts>(arguments)...) << std::endl;
-#else
-    std::ignore = format_string;
-    ((std::ignore = arguments), ...);
-#endif
 }
+#endif
 
 #pragma region Tuple
 
