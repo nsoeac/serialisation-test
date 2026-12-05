@@ -1,6 +1,7 @@
 #include "serialisation.hpp"
 
 #include <random>
+#include <cassert>
 
 #pragma region User-defined type
 

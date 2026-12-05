@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cassert>
 #include <format>
 #include <span>
 
@@ -16,6 +15,12 @@ void print(const std::format_string<Ts...> &format_string, Ts &&...arguments) {
     std::cout << std::format(format_string, std::forward<Ts>(arguments)...) << std::endl;
 }
 #endif
+
+template <typename E, typename... Ts>
+    requires std::derived_from<E, std::exception>
+[[noreturn]] void throw_exception(const std::format_string<Ts...> &format_string, Ts &&...arguments) {
+    throw E(std::format(format_string, std::forward<Ts>(arguments)...));
+}
 
 #pragma region Tuple
 
@@ -215,7 +220,10 @@ public:
     }
 
     T extract_value() {
-        assert(can_complete_);
+        if (!can_complete_) {
+            throw_exception<std::runtime_error>("Can't extract value for a deserialise result ({} bytes read) that can't complete - was everything deserialised?", bytes_read);
+        }
+
         can_complete_ = false;
         return std::move(value);
     }
@@ -282,7 +290,7 @@ private:
             }
 
             const size_t bytes_read_for_size = bytes_read - bytes_read_before;
-            
+
             uint16_t string_size;
             if (bytes_read_for_size > 0) {
                 static_assert(sizeof(stack) >= sizeof(string_size));
@@ -323,7 +331,7 @@ private:
         } else if constexpr (Op::tag == Tag::Copy_String_View) {
             throw std::logic_error("Can't deserialise non-freestandig std::string_view");
         } else {
-            assert(false); // Unrecognised op.
+            throw_exception<std::logic_error>("Unrecognised deserialise op");
         }
 
         return true;
@@ -385,8 +393,10 @@ public:
     }
 
     size_t bytes_read() const noexcept {
-        // It's an error to get the number of bytes read (e.g. to resize a range) when the serialisation is not complete.
-        assert(complete_);
+        if (!complete_) {
+            throw_exception<std::runtime_error>("Can't extract value for a deserialise result ({} bytes read) that can't complete - was everything deserialised?", bytes_read_);
+        }
+
         return bytes_read_;
     }
 };
@@ -475,7 +485,7 @@ private:
                 }
             }
         } else {
-            assert(false); // Unrecognised op.
+            throw_exception<std::logic_error>("Unrecognised serialise op");
         }
 
         return true;
