@@ -4,6 +4,27 @@
 #include <string>
 #include <stdexcept>
 
+template <typename T, typename... Ts>
+struct constructible_from_tuple;
+
+template <typename T, typename... Ts>
+struct constructible_from_tuple<T, std::tuple<Ts...>> : std::bool_constant<std::constructible_from<T, Ts...>> {};
+
+template <typename T, typename Tuple>
+concept constructible_from_tuple_types = constructible_from_tuple<T, Tuple>::value;
+
+consteval size_t align(size_t n, size_t m) {
+    return ((n / m) + (n % m != 0)) * m;
+}
+
+template <typename T, typename U>
+consteval size_t align(size_t offset) {
+    size_t t_end = offset + sizeof(T);
+    size_t next_t_start = align(t_end, std::alignment_of_v<T>);
+    size_t u_start = align(next_t_start, std::alignment_of_v<U>);
+    return u_start;
+}
+
 template <typename R>
 concept byte_buffer = requires {
     std::ranges::contiguous_range<R>;
@@ -21,7 +42,7 @@ struct serialise_state {
     size_t bytes_to_skip;
     size_t bytes_written = 0;
 
-    serialise_state(size_t bytes_to_skip) : bytes_to_skip{ bytes_to_skip } {}
+    serialise_state(size_t bytes_to_skip) noexcept : bytes_to_skip{ bytes_to_skip } {}
 };
 
 template <typename T>
@@ -40,6 +61,8 @@ void serialise_bytes(const std::byte *bytes, size_t count, R &buffer, serialise_
 
 template <trivially_serialisable T>
 struct serialiser<T> {
+    using types = std::tuple<T>;
+
     template <byte_buffer R>
     static void serialise(const T &value, R &buffer, serialise_state &state) {
         serialise_bytes(reinterpret_cast<const std::byte *>(&value), sizeof(value), buffer, state);
@@ -48,6 +71,7 @@ struct serialiser<T> {
 
 template <std::convertible_to<std::string_view> T>
 struct serialiser<T> {
+    using types = std::tuple<T>;
     using size_type = uint16_t;
 
     template <byte_buffer R>
@@ -62,6 +86,34 @@ struct serialiser<T> {
         serialise_bytes(string.data(), string_size, buffer, state);
     }
 };
+
+template <size_t Type_Index = 0, size_t Offset = 0, typename T, byte_buffer R>
+    requires constructible_from_tuple_types<T, typename serialiser<T>::types>
+    && (!trivially_serialisable<T>)
+[[nodiscard]] void serialise_class(const T &object, R &&buffer, serialise_state &state) {
+    using types = typename serialiser<T>::types;
+    using type = std::tuple_element_t<Type_Index, types>;
+    using type_serialiser = serialiser<type>;
+
+    const type &value = *reinterpret_cast<const type *>(reinterpret_cast<const std::byte *>(&object) + Offset);
+    type_serialiser::serialise(value, buffer, state);
+
+    // TODO: Use the dispatch trick here instead of recursion.
+    if constexpr (Type_Index + 1 < std::tuple_size_v<types>) {
+        using next_type = std::tuple_element_t<Type_Index + 1, types>;
+        static constexpr size_t next_offset = align<type, next_type>(Offset);
+        serialise_class<Type_Index + 1, next_offset>(object, buffer, state);
+    }
+}
+
+template <typename T, byte_buffer R>
+    requires constructible_from_tuple_types<T, typename serialiser<T>::types>
+    && (!trivially_serialisable<T>)
+[[nodiscard]] size_t serialise(const T &object, R &&buffer, size_t bytes_written = 0) {
+    serialise_state state{ bytes_written };
+    serialise_class(object, buffer, state);
+    return state.bytes_written + bytes_written;
+}
 
 template <trivially_serialisable T, byte_buffer R>
 [[nodiscard]] size_t serialise(const T &object, R &&buffer, size_t bytes_written = 0) {

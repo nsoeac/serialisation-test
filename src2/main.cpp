@@ -9,7 +9,17 @@ enum class Network_Status : uint32_t {
     Online,
 };
 
-int main() {
+struct Network {
+    uint64_t timeout_ms;
+    Network_Status status;
+};
+
+template <>
+struct serialiser<Network> {
+    using types = std::tuple<uint64_t, Network_Status>;
+};
+
+void test_loose() {
     uint64_t timeout_ms = 5'000;
     Network_Status network_status = Network_Status::Online;
 
@@ -23,4 +33,21 @@ int main() {
     buffer.resize(16);
     bytes_written = serialise(network_status, std::span<std::byte>{ buffer.begin() + bytes_written, buffer.end() });
     assert(bytes_written == sizeof(network_status));
+}
+
+void test_class() {
+    Network network;
+    network.timeout_ms = 5'000;
+    network.status = Network_Status::Online;
+
+    static_assert(constructible_from_tuple_types<Network, typename serialiser<Network>::types>);
+
+    std::vector<std::byte> buffer(16);
+    size_t bytes_written = serialise(network, buffer);
+    assert(bytes_written == 12);
+}
+
+int main() {
+    test_loose();
+    test_class();
 }
