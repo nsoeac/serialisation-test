@@ -329,7 +329,7 @@ private:
                 }
             }
         } else if constexpr (Op::tag == Tag::Copy_String_View) {
-            throw std::logic_error("Can't deserialise non-freestandig std::string_view");
+            throw std::logic_error("Can't deserialise non-freestanding std::string_view");
         } else {
             throw_exception<std::logic_error>("Unrecognised deserialise op");
         }
