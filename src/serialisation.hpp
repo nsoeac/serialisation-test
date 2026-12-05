@@ -186,9 +186,71 @@ concept Range = std::ranges::contiguous_range<R> && std::ranges::sized_range<R> 
 template <typename T, Range R>
 struct Deserialise_State;
 
-// This is used to store the string length which is the only thing we need to store on the stack.
+// At most, we'll store a string length and a counter for the next index of a Vector_Of op.
+// TODO: Structures that nest more deeply will need a bigger stack. This supports strings within a std::vector.
 struct Deserialise_Stack {
-    std::byte buffer[2];
+private:
+    std::byte buffer[sizeof(size_t) + sizeof(uint16_t)];
+    size_t size = 0;
+public:
+    Deserialise_Stack() = default;
+
+    Deserialise_Stack(const Deserialise_Stack &other) {
+        std::memcpy(buffer, other.buffer, sizeof(buffer));
+        size = other.size;
+    }
+
+    Deserialise_Stack &operator=(const Deserialise_Stack &other) {
+        std::memcpy(buffer, other.buffer, sizeof(buffer));
+        size = other.size;
+        return *this;
+    }
+
+    Deserialise_Stack *operator&() = delete; // To catch old usages when this was just an array in a struct.
+
+    template <typename T>
+        requires std::same_as<T, size_t> || std::same_as<T, uint16_t>
+    void push(const T &value) {
+        const size_t new_size = size + sizeof(value);
+        if (new_size > sizeof(buffer)) {
+            throw_exception<std::runtime_error>("Out of deserialisation stack space; attempted to push {}-byte value to a {}-byte stack (maximum is {})", sizeof(T), size, sizeof(buffer));
+        }
+
+        std::byte *destination = buffer + size;
+        std::memcpy(destination, &value, sizeof(value));
+        size = new_size;
+    }
+
+    template <typename T>
+    [[nodiscard]] T peek() const {
+        if (sizeof(T) > size) {
+            throw_exception<std::runtime_error>("Not enough on stack to peek {}-byte value - {} bytes are available", sizeof(T), size);
+        }
+
+        const std::byte *source = buffer + size - sizeof(T);
+        T result;
+        std::memcpy(&result, source, sizeof(T));
+        return result;
+    }
+
+    template <typename T>
+    [[nodiscard]] T *pointer_to() {
+        if (sizeof(T) > size) {
+            throw_exception<std::runtime_error>("Not enough on stack to peek {}-byte value - {} bytes are available", sizeof(T), size);
+        }
+
+        std::byte *source = buffer + size - sizeof(T);
+        return reinterpret_cast<T *>(source);
+    }
+
+    template <typename T>
+    void pop() {
+        if (sizeof(T) > size) {
+            throw_exception<std::runtime_error>("Not enough on stack to pop {}-byte value - {} bytes are available", sizeof(T), size);
+        }
+
+        size -= sizeof(T);
+    }
 };
 
 template <typename T>
@@ -211,9 +273,8 @@ public:
     Deserialise_Result(T &&value, size_t bytes_read, Deserialise_Stack &stack, bool can_complete) :
         value{ std::move(value) },
         bytes_read{ bytes_read },
-        can_complete_{ can_complete } {
-        std::memcpy(&this->stack, &stack, sizeof(stack));
-    }
+        can_complete_{ can_complete },
+        stack{ stack } {}
 
     bool can_complete() const noexcept {
         return can_complete_;
@@ -239,11 +300,22 @@ private:
     size_t bytes_to_skip;
     Deserialise_Stack stack;
 
-    [[nodiscard]] bool copy_bytes(void *data, size_t byte_count) {
+    enum class Copy_Result {
+        Skipped,
+        None,
+        Partial,
+        Finished,
+    };
+
+    [[nodiscard]] Copy_Result copy_bytes(void *data, size_t byte_count) {
         if (bytes_to_skip < byte_count) {
             const size_t remaining = std::distance(head, buffer.end());
             const size_t requested = byte_count - bytes_to_skip;
             const size_t bytes_to_read = std::min(remaining, requested);
+
+            if (bytes_to_read == 0) {
+                return Copy_Result::None;
+            }
 
             print("In addition to source offset, adding offset of {} to {}-byte read", bytes_to_skip, bytes_to_read);
 
@@ -255,11 +327,11 @@ private:
 
             print("\t(bytes read is now {} and bytes to skip is now {})", bytes_read, bytes_to_skip);
 
-            return remaining >= requested;
+            return remaining >= requested ? Copy_Result::Finished : Copy_Result::Partial;
         } else {
             print("Skipping {} bytes", byte_count);
             bytes_to_skip -= byte_count;
-            return true;
+            return Copy_Result::Skipped;
         }
     }
 
@@ -270,7 +342,7 @@ private:
 
             std::byte *destination = reinterpret_cast<std::byte *>(&object) + Op::source_offset;
 
-            if (!copy_bytes(destination, Op::byte_count)) {
+            if (auto result = copy_bytes(destination, Op::byte_count); result == Copy_Result::Partial || result == Copy_Result::None) {
                 return false;
             }
         } else if constexpr (Op::tag == Tag::Copy_String) {
@@ -282,33 +354,39 @@ private:
                 throw std::runtime_error(std::format("String size is greater than limit {}", std::numeric_limits<uint16_t>::max()));
             }
 
-            const size_t bytes_read_before = bytes_read;
+            uint16_t string_size = static_cast<uint16_t>(string.size());
 
-            if (!copy_bytes(&stack, sizeof(uint16_t))) {
-                print("String size read failed");
-                return false;
-            }
+            if (bytes_to_skip >= sizeof(string_size)) {
+                std::ignore = copy_bytes(&string_size, sizeof(uint16_t)); // Should read nothing.
+            } else if (bytes_to_skip > 0) {
+                uint16_t *string_size_on_stack = stack.pointer_to<uint16_t>();
 
-            const size_t bytes_read_for_size = bytes_read - bytes_read_before;
+                if (copy_bytes(string_size_on_stack, sizeof(uint16_t)) != Copy_Result::Finished) {
+                    return false;
+                }
 
-            uint16_t string_size;
-            if (bytes_read_for_size > 0) {
-                static_assert(sizeof(stack) >= sizeof(string_size));
-                std::memcpy(&string_size, &stack, sizeof(string_size));
+                string_size = *string_size_on_stack;
             } else {
-                string_size = static_cast<uint16_t>(string.size()); // It was read before.
+                auto result = copy_bytes(&string_size, sizeof(uint16_t));
+
+                if (result == Copy_Result::Partial || result == Copy_Result::Finished) {
+                    stack.push(string_size);
+                } else {
+                    return false;
+                }
             }
 
             print("String size {} read", string_size);
-
-            // Won't reallocate if only one byte of the length is read.
             string.resize(string_size);
 
-            if (!copy_bytes(string.data(), string_size)) {
+            if (auto result = copy_bytes(string.data(), string_size); result == Copy_Result::Partial || result == Copy_Result::None) {
                 return false;
+            } else if (result == Copy_Result::Finished) {
+                stack.pop<uint16_t>(); // Remove string size.
             }
 
-            print("Deserialised string \"{}\" ({} bytes)", string.data(), string_size);
+            // TODO: Apparently this is otherwise ambiguous on MSVC?
+            serialisation::print("Deserialised string \"{}\" ({} bytes)", string, string_size);
         } else if constexpr (Op::tag == Tag::Vector_Of) {
             auto &vector = *reinterpret_cast<std::vector<typename Op::value_type> *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
             for (size_t i = 0; std::distance(head, buffer.end()) > 0; ++i) {
@@ -355,8 +433,8 @@ public:
         head{ buffer.begin() },
         value{ std::move(previous_result.value) },
         bytes_read{ previous_result.bytes_read },
-        bytes_to_skip{ previous_result.bytes_read } {
-        std::memcpy(&stack, &previous_result.stack, sizeof(stack));
+        bytes_to_skip{ previous_result.bytes_read },
+        stack{ previous_result.stack } {
     }
 
     [[nodiscard]] Deserialise_Result<T> deserialise() {
