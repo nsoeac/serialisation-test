@@ -142,7 +142,7 @@ Serialisable_Named_Vector_Of_Somethings generate_named_vector_of_somethings() {
     return named_vector_of_somethings;
 }
 
-void serialise_named_vector_of_somethings() {
+void test_named_vector_of_somethings() {
     auto object = generate_named_vector_of_somethings();
     std::vector<std::byte> buffer;
     buffer.resize(1'500);
@@ -164,12 +164,23 @@ void serialise_named_vector_of_somethings() {
     serialisation::print("breakpoint here");
 }
 
+void test_string_view() {
+    std::string_view sv = "Hello, World!";
+    std::vector<std::byte> buffer(5'000);
+    auto result = serialise(sv, buffer);
+    buffer.resize(result.bytes_read());
+    auto deserialise_result = deserialise<std::string>(buffer);
+    std::string value = deserialise_result.extract_value();
+    assert(value == sv);
+}
+
 int main() {
     using T = Serialisable_Something;
     static_assert(serialisation::op_count<T> == 2);
     static_assert(std::derived_from<serialisation::op_for<T, 0>, serialisation::Memcpy<0, 20>>);
-    static_assert(std::derived_from<serialisation::op_for<T, 1>, serialisation::Copy_String<24>>);
+    static_assert(std::derived_from<serialisation::op_for<T, 1>, serialisation::Copy_String<serialisation::Tag::Copy_String, 24>>);
 
     test_something();
-    serialise_named_vector_of_somethings();
+    test_named_vector_of_somethings();
+    test_string_view();
 }

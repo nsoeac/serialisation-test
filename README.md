@@ -12,4 +12,6 @@ Serialisation tolerates limited output buffers and can resume if the previous re
 
 Likewise, deserialisation tolerates incomplete input buffers and resumes if the previous result is passed to `deserialise`.
 
-Future work might include deserialising string sizes directly into the `std::string` member of the output to allow for fewer reads and some flexibility WRT the 'schema'.
+Future work might include:
+- Deserialising string sizes directly into the `std::string` member of the output to allow for fewer reads and some flexibility WRT the 'schema'.
+- Testing whether it supports recursive nesting beyond strings as members of objects as value types of `std::vector`.

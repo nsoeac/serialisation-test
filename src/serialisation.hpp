@@ -59,6 +59,7 @@ concept Serialisable = Innately_Serialisable<T> || Explicitly_Serialisable<T>;
 enum class Tag {
     Memcpy,
     Copy_String,
+    Copy_String_View,
     Vector_Of,
 };
 
@@ -73,8 +74,9 @@ struct Memcpy : Op_Base<Tag::Memcpy, Source_Offset> {
     static constexpr size_t byte_count = Byte_Count;
 };
 
-template <size_t Source_Offset>
-struct Copy_String : Op_Base<Tag::Copy_String, Source_Offset> {};
+template <Tag Type_Tag, size_t Source_Offset>
+    requires(Type_Tag == Tag::Copy_String || Type_Tag == Tag::Copy_String_View)
+struct Copy_String : Op_Base<Type_Tag, Source_Offset> {};
 
 template <size_t Source_Offset, typename Value_Type>
 struct Vector_Of : Op_Base<Tag::Vector_Of, Source_Offset> {
@@ -90,10 +92,13 @@ template <typename Field_Type, size_t Offset>
 struct Operation<Field_Type, Offset> : Memcpy<Offset, sizeof(Field_Type)> {};
 
 template <size_t Offset>
-struct Operation<std::string, Offset> : Copy_String<Offset> {};
+struct Operation<std::string, Offset> : Copy_String<Tag::Copy_String, Offset> {};
+
+template <size_t Offset>
+struct Operation<std::string_view, Offset> : Copy_String<Tag::Copy_String_View, Offset> {};
 
 template <typename Field_Type, size_t Offset>
-    requires std::ranges::contiguous_range<Field_Type>
+    requires(std::ranges::contiguous_range<Field_Type> && !(std::same_as<Field_Type, std::string> || std::same_as<Field_Type, std::string_view>))
 struct Operation<Field_Type, Offset> : Vector_Of<Offset, typename Field_Type::value_type> {};
 
 template <typename Fields>
@@ -160,6 +165,17 @@ using op_for = std::tuple_element_t<N, ops_for<T>>;
 
 template <typename T>
 constexpr size_t op_count = std::tuple_size_v<ops_for<T>>;
+
+template <typename T>
+    requires std::same_as<T, std::string> || std::same_as<T, std::string_view>
+struct Serialisation<T> {
+    static constexpr bool serialisable = true;
+private:
+    using fields = std::tuple<Field<T, 0>>;
+    using unoptimised_ops = Operations<fields>::type;
+public:
+    using ops = decltype(optimise(unoptimised_ops{}));
+};
 
 template <typename R>
 concept Range = std::ranges::contiguous_range<R> && std::ranges::sized_range<R> && std::same_as<std::ranges::range_value_t<R>, std::byte>;
@@ -289,6 +305,8 @@ private:
                     }
                 }
             }
+        } else if constexpr (Op::tag == Tag::Copy_String_View) {
+            throw std::logic_error("Can't deserialise non-freestandig std::string_view");
         } else {
             assert(false); // Unrecognised op.
         }
@@ -390,6 +408,25 @@ private:
         return true;
     }
 
+    template <typename T>
+    [[nodiscard]] bool do_string_like_op(const T &string) {
+        if (string.size() > std::numeric_limits<uint16_t>::max()) {
+            throw std::runtime_error(std::format("The maximum string length is hardcoded to be {}", std::numeric_limits<uint16_t>::max()));
+        }
+
+        const uint16_t string_size = static_cast<uint16_t>(string.size());
+
+        if (!copy_bytes(&string_size, sizeof(string_size))) {
+            return false;
+        }
+
+        if (!copy_bytes(string.data(), string_size)) {
+            return false;
+        }
+
+        return true;
+    }
+
     template <typename Op>
     [[nodiscard]] bool do_op(const auto &object) {
         if constexpr (Op::tag == Tag::Memcpy) {
@@ -400,18 +437,12 @@ private:
             }
         } else if constexpr (Op::tag == Tag::Copy_String) {
             const std::string &string = *reinterpret_cast<const std::string *>(reinterpret_cast<const std::byte *>(&object) + Op::source_offset);
-
-            if (string.size() > std::numeric_limits<uint16_t>::max()) {
-                throw std::runtime_error(std::format("The maximum string length is hardcoded to be {}", std::numeric_limits<uint16_t>::max()));
-            }
-
-            const uint16_t string_size = static_cast<uint16_t>(string.size());
-
-            if (!copy_bytes(&string_size, sizeof(string_size))) {
+            if (!do_string_like_op(string)) {
                 return false;
             }
-
-            if (!copy_bytes(string.data(), string_size)) {
+        } else if constexpr (Op::tag == Tag::Copy_String_View) {
+            const std::string_view &string = *reinterpret_cast<const std::string_view *>(reinterpret_cast<const std::byte *>(&object) + Op::source_offset);
+            if (!do_string_like_op(string)) {
                 return false;
             }
         } else if constexpr (Op::tag == Tag::Vector_Of) {
