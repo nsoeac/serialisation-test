@@ -25,6 +25,13 @@ SERIALISABLE_STRUCT(Something, SOMETHING_FIELDS)
 
 SERIALISABLE_STRUCT(Named_Vector_Of_Somethings, NAMED_VECTOR_OF_SOMETHINGS_FIELDS)
 
+struct Trivially_Copyable {
+    int number;
+    char array[5];
+};
+
+static_assert(std::is_trivially_copyable_v<Trivially_Copyable>);
+
 #pragma endregion
 
 void print_serialise_result(std::string_view name, Serialise_Result result) {
@@ -175,6 +182,24 @@ void test_string_view() {
     assert(value == sv);
 }
 
+void test_trivially_copyable() {
+    Trivially_Copyable t;
+    t.array[0] = 'H';
+    t.array[1] = 'e';
+    t.array[2] = 'l';
+    t.array[3] = 'l';
+    t.array[4] = 'o';
+    t.number = 5;
+    std::vector<std::byte> buffer;
+    buffer.resize(500);
+    auto serialise_result = serialise(t, buffer);
+    assert(serialise_result.complete());
+
+    auto deserialise_result = deserialise<Trivially_Copyable>(buffer);
+    auto value = deserialise_result.extract_value();
+    return;
+}
+
 int main() {
     using T = Serialisable_Something;
     static_assert(serialisation::op_count<T> == 2);
@@ -184,4 +209,5 @@ int main() {
     test_something();
     test_named_vector_of_somethings();
     test_string_view();
+    test_trivially_copyable();
 }

@@ -170,6 +170,16 @@ template <typename T>
 constexpr size_t op_count = std::tuple_size_v<ops_for<T>>;
 
 template <typename T>
+    requires(std::is_trivially_copyable_v<T> && !std::same_as<T, std::string_view>)
+struct Serialisation<T> {
+    static constexpr bool serialisable = true;
+private:
+    using fields = std::tuple<Field<T, 0>>;
+public:
+    using ops = std::tuple<Memcpy<0, sizeof(T)>>;
+};
+
+template <typename T>
     requires std::same_as<T, std::string> || std::same_as<T, std::string_view>
 struct Serialisation<T> {
     static constexpr bool serialisable = true;
