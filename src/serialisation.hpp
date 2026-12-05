@@ -14,6 +14,9 @@ template <typename... Ts>
 void print(const std::format_string<Ts...> &format_string, Ts &&...arguments) {
 #if defined(SERIALISATION_TEST_STANDALONE)
     std::cout << std::format(format_string, std::forward<Ts>(arguments)...) << std::endl;
+#else
+    std::ignore = format_string;
+    ((std::ignore = arguments), ...);
 #endif
 }
 
@@ -25,12 +28,12 @@ consteval auto tuple_append(std::tuple<Ts...>, T) {
 }
 
 template <typename T, typename... Ts>
-consteval auto tuple_swap_front(std::tuple<T, Ts...> tuple, auto new_first_element) {
+consteval auto tuple_swap_front(std::tuple<T, Ts...>, auto new_first_element) {
     return std::tuple<decltype(new_first_element), Ts...>{};
 }
 
 template <typename T, typename... Ts>
-consteval auto tuple_prepend(std::tuple<T, Ts...> tuple, auto new_first_element) {
+consteval auto tuple_prepend(std::tuple<T, Ts...>, auto new_first_element) {
     return std::tuple<decltype(new_first_element), T, Ts...>{};
 }
 
@@ -128,9 +131,7 @@ consteval auto optimise_inner(auto stack, std::tuple<Op, Ops...> input_ops) {
     using top = std::tuple_element_t<std::tuple_size_v<decltype(stack)> - 1, decltype(stack)>;
     auto remaining_ops = std::tuple<Ops...>{};
     // This check strips the std::monostate element which was added to keep this function as one function.
-    static constexpr bool no_more_ops = std::tuple_size_v<decltype(input_ops)> == 1;
-
-    if constexpr (!no_more_ops) {
+    if constexpr (std::tuple_size_v<decltype(input_ops)> != 1) {
         if constexpr (top::tag == Tag::Memcpy && Op::tag == Tag::Memcpy) {
             if constexpr (can_concatenate(top{}, Op{})) {
                 auto updated_top = concatenate(top{}, Op{});
@@ -150,7 +151,7 @@ consteval auto optimise_inner(auto stack, std::tuple<Op, Ops...> input_ops) {
 }
 
 template <typename Op, typename... Ops>
-consteval auto optimise(std::tuple<Op, Ops...> input_ops) {
+consteval auto optimise(std::tuple<Op, Ops...>) {
     // Base case creates a stack of 1 op and passes it into the inner function.
     auto stack = std::tuple<Op>{};
     auto remaining_input_ops = std::tuple_cat(std::tuple<Ops...>{}, std::tuple<std::monostate>{});
@@ -184,12 +185,19 @@ template <typename T, Range R>
 struct Deserialise_State;
 
 // This is used to store the string length which is the only thing we need to store on the stack.
-using Deserialise_Stack = std::byte[2];
+struct Deserialise_Stack {
+    std::byte buffer[2];
+};
 
 template <typename T>
 struct Deserialise_Result {
 private:
+#if defined(_MSC_VER)
     friend Deserialise_State;
+#else
+    template <typename U, Range R>
+    friend struct Deserialise_State;
+#endif
 
     T value{};
     size_t bytes_read = 0;
@@ -198,11 +206,11 @@ private:
 public:
     Deserialise_Result() = default;
 
-    Deserialise_Result(T &&value, size_t bytes_read, Deserialise_Stack stack, bool can_complete) :
+    Deserialise_Result(T &&value, size_t bytes_read, Deserialise_Stack &stack, bool can_complete) :
         value{ std::move(value) },
         bytes_read{ bytes_read },
         can_complete_{ can_complete } {
-        std::memcpy(this->stack, stack, sizeof(stack));
+        std::memcpy(&this->stack, &stack, sizeof(stack));
     }
 
     bool can_complete() const noexcept {
@@ -276,7 +284,7 @@ private:
 
             uint16_t string_size;
             static_assert(sizeof(stack) >= sizeof(string_size));
-            std::memcpy(&string_size, stack, sizeof(string_size));
+            std::memcpy(&string_size, &stack, sizeof(string_size));
 
             print("String size {} read", string_size);
 
@@ -314,13 +322,13 @@ private:
         return true;
     }
 
-    template <size_t Op_Number, typename T>
-    [[nodiscard]] bool deserialise_inner(T &object) {
+    template <size_t Op_Number, typename T_>
+    [[nodiscard]] bool deserialise_inner(T_ &object) {
         if (!read<Op_Number>(object)) {
             return false;
         }
 
-        if constexpr (Op_Number + 1 == op_count<T>) {
+        if constexpr (Op_Number + 1 == op_count<T_>) {
             return true;
         } else {
             return read<Op_Number + 1>(object);
@@ -331,9 +339,9 @@ public:
         buffer{ buffer },
         head{ buffer.begin() },
         value{ std::move(previous_result.value) },
-        bytes_to_skip{ previous_result.bytes_read },
-        bytes_read{ previous_result.bytes_read } {
-        std::memcpy(stack, previous_result.stack, sizeof(stack));
+        bytes_read{ previous_result.bytes_read },
+        bytes_to_skip{ previous_result.bytes_read } {
+        std::memcpy(&stack, &previous_result.stack, sizeof(stack));
     }
 
     [[nodiscard]] Deserialise_Result<T> deserialise() {
@@ -349,7 +357,12 @@ struct Serialise_State;
 
 struct Serialise_Result {
 private:
+#if defined(_MSC_VER)
     friend Serialise_State;
+#else
+    template <Range R>
+    friend struct Serialise_State;
+#endif
 
     size_t bytes_read_ = 0;
     bool complete_ = false;
@@ -447,7 +460,7 @@ private:
             }
         } else if constexpr (Op::tag == Tag::Vector_Of) {
             const auto &vector = *reinterpret_cast<const std::vector<typename Op::value_type> *>(reinterpret_cast<const std::byte *>(&object) + Op::source_offset);
-            for (const Op::value_type &subobject : vector) {
+            for (const typename Op::value_type &subobject : vector) {
                 if (!serialise_inner<0>(subobject)) {
                     return false;
                 }
@@ -502,7 +515,7 @@ using Serialise_Result = serialisation::Serialise_Result;
     field_type field_identifier;
 
 #define SERIALISABLE_MEMBER(identifier, field_type, field_identifier) \
-    serialisation::Field<field_type, offsetof(##identifier, ##field_identifier)>{},
+    serialisation::Field<field_type, offsetof(identifier, field_identifier)>{},
 
 #define SERIALISABLE_STRUCT(identifier, X_FIELDS)                                                                              \
     struct Serialisable_##identifier {                                                                                         \
