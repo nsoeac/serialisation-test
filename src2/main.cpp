@@ -10,13 +10,14 @@ enum class Network_Status : uint32_t {
 };
 
 struct Network {
+    std::string name;
     uint64_t timeout_ms;
     Network_Status status;
 };
 
 template <>
 struct serialiser<Network> {
-    using types = std::tuple<uint64_t, Network_Status>;
+    using types = std::tuple<std::string, uint64_t, Network_Status>;
 };
 
 void test_loose() {
@@ -37,14 +38,15 @@ void test_loose() {
 
 void test_class() {
     Network network;
+    network.name = "Home Network";
     network.timeout_ms = 5'000;
     network.status = Network_Status::Online;
 
     static_assert(constructible_from_tuple_types<Network, typename serialiser<Network>::types>);
 
-    std::vector<std::byte> buffer(16);
+    std::vector<std::byte> buffer(28);
     size_t bytes_written = serialise(network, buffer);
-    assert(bytes_written == 12);
+    assert(bytes_written == 26);
 }
 
 void test_string() {
