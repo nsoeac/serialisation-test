@@ -291,6 +291,8 @@ private:
             if (!copy_bytes(string.data(), string_size)) {
                 return false;
             }
+
+            print("Deserialised string \"{}\" ({} bytes)", string.data(), string_size);
         } else if constexpr (Op::tag == Tag::Vector_Of) {
             auto &vector = *reinterpret_cast<std::vector<typename Op::value_type> *>(reinterpret_cast<std::byte *>(&object) + Op::source_offset);
             for (size_t i = 0; std::distance(head, buffer.end()) > 0; ++i) {
@@ -433,6 +435,8 @@ private:
         if (!copy_bytes(string.data(), string_size)) {
             return false;
         }
+
+        print("Serialised string \"{}\" ({} bytes)", string.data(), string_size);
 
         return true;
     }
