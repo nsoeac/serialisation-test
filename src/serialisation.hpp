@@ -237,7 +237,7 @@ private:
             const size_t requested = byte_count - bytes_to_skip;
             const size_t bytes_to_read = std::min(remaining, requested);
 
-            print("In additino to source offset, adding offset of {} to {}-byte read", bytes_to_skip, bytes_to_read);
+            print("In addition to source offset, adding offset of {} to {}-byte read", bytes_to_skip, bytes_to_read);
 
             std::memcpy(reinterpret_cast<std::byte *>(data) + bytes_to_skip, std::to_address(head), bytes_to_read);
 
