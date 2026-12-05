@@ -274,14 +274,22 @@ private:
                 throw std::runtime_error(std::format("String size is greater than limit {}", std::numeric_limits<uint16_t>::max()));
             }
 
+            const size_t bytes_read_before = bytes_read;
+
             if (!copy_bytes(&stack, sizeof(uint16_t))) {
                 print("String size read failed");
                 return false;
             }
 
+            const size_t bytes_read_for_size = bytes_read - bytes_read_before;
+            
             uint16_t string_size;
-            static_assert(sizeof(stack) >= sizeof(string_size));
-            std::memcpy(&string_size, &stack, sizeof(string_size));
+            if (bytes_read_for_size > 0) {
+                static_assert(sizeof(stack) >= sizeof(string_size));
+                std::memcpy(&string_size, &stack, sizeof(string_size));
+            } else {
+                string_size = static_cast<uint16_t>(string.size()); // It was read before.
+            }
 
             print("String size {} read", string_size);
 
