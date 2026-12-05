@@ -47,7 +47,16 @@ void test_class() {
     assert(bytes_written == 12);
 }
 
+void test_string() {
+    std::string_view string = "Hello, World!";
+
+    std::vector<std::byte> buffer(16);
+    size_t bytes_written = serialise(string, buffer);
+    assert(bytes_written == 15);
+}
+
 int main() {
     test_loose();
     test_class();
+    test_string();
 }

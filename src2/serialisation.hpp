@@ -83,7 +83,7 @@ struct serialiser<T> {
         }
 
         serialiser<size_type>::serialise(static_cast<size_type>(string_size), buffer, state);
-        serialise_bytes(string.data(), string_size, buffer, state);
+        serialise_bytes(reinterpret_cast<const std::byte *>(string.data()), string_size, buffer, state);
     }
 };
 
