@@ -48,6 +48,17 @@ void test_deserialise_loose(const std::vector<std::byte> &buffer) {
     assert(network_status_state.value == Network_Status::Online);
 }
 
+void test_deserialise_loose_string() {
+    std::vector<std::byte> buffer(5'000);
+    std::string string{ "Hello, World!" };
+    auto result = serialise(string, buffer);
+
+    deserialise_state<std::string> state{ 0 };
+    deserialise(buffer, state);
+
+    assert(state.value == string);
+}
+
 void test_class() {
     Network network;
     network.name = "Home Network";
@@ -70,6 +81,7 @@ void test_string() {
 int main() {
     auto buffer = test_serialise_loose();
     test_deserialise_loose(buffer);
+    test_deserialise_loose_string();
     test_class();
     test_string();
 }
