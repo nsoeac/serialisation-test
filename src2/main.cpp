@@ -20,7 +20,7 @@ struct serialiser<Network> {
     using types = std::tuple<std::string, uint64_t, Network_Status>;
 };
 
-void test_loose() {
+std::vector<std::byte> test_serialise_loose() {
     uint64_t timeout_ms = 5'000;
     Network_Status network_status = Network_Status::Online;
 
@@ -34,6 +34,18 @@ void test_loose() {
     buffer.resize(16);
     bytes_written = serialise(network_status, std::span<std::byte>{ buffer.begin() + bytes_written, buffer.end() });
     assert(bytes_written == sizeof(network_status));
+
+    return buffer;
+}
+
+void test_deserialise_loose(const std::vector<std::byte> &buffer) {
+    auto timeout_state = deserialise<uint64_t>(buffer);
+
+    std::span<const std::byte> remaining{ buffer.begin() + timeout_state.bytes_read, buffer.end() };
+    auto network_status_state = deserialise<Network_Status>(remaining);
+
+    assert(timeout_state.value == 5'000);
+    assert(network_status_state.value == Network_Status::Online);
 }
 
 void test_class() {
@@ -56,7 +68,8 @@ void test_string() {
 }
 
 int main() {
-    test_loose();
+    auto buffer = test_serialise_loose();
+    test_deserialise_loose(buffer);
     test_class();
     test_string();
 }

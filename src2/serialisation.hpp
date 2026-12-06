@@ -34,6 +34,12 @@ concept explicitly_serialisable
     && requires { typename serialiser<T>::types; }
     && default_constructible_from_tuple<T, typename serialiser<T>::types>::value;
 
+template <typename T>
+concept string_serialisable = std::convertible_to<T, std::string_view>;
+
+template <typename T>
+concept serialisable = trivially_serialisable<T> || explicitly_serialisable<T>;
+
 consteval size_t align(size_t n, size_t m) {
     return ((n / m) + (n % m != 0)) * m;
 }
@@ -58,6 +64,38 @@ struct serialise_state {
     size_t bytes_written = 0;
 
     serialise_state(size_t bytes_to_skip) noexcept : bytes_to_skip{ bytes_to_skip } {}
+};
+
+template <typename T>
+struct deserialise_stack_element;
+
+template <trivially_serialisable T>
+struct deserialise_stack_element<T> {};
+
+template <string_serialisable T>
+struct deserialise_stack_element<T> {
+    uint16_t string_size;
+};
+
+template <serialisable T, typename Types>
+struct deserialise_stack_base;
+
+template <serialisable T, typename... Types>
+struct deserialise_stack_base<T, std::tuple<Types...>> : deserialise_stack_element<Types...> {};
+
+template <serialisable T>
+struct deserialise_stack : deserialise_stack_base<T, typename serialiser<T>::types> {};
+
+template <serialisable T>
+    requires std::is_standard_layout_v<deserialise_stack<T>>
+struct deserialise_state {
+    T value;
+    deserialise_stack<T> stack;
+
+    size_t bytes_to_skip;
+    size_t bytes_read = 0;
+
+    deserialise_state(size_t bytes_to_skip) noexcept : bytes_to_skip{ bytes_to_skip } {}
 };
 
 void serialise_bytes(const std::byte *bytes, size_t count, byte_buffer auto &buffer, serialise_state &state) {
@@ -99,7 +137,7 @@ struct serialiser<T> {
 };
 
 template <size_t Type_Index = 0, size_t Offset = 0, explicitly_serialisable T>
-[[nodiscard]] void serialise_class(const T &object, byte_buffer auto &&buffer, serialise_state &state) {
+void serialise_class(const T &object, byte_buffer auto &&buffer, serialise_state &state) {
     using types = typename serialiser<T>::types;
     using type = std::tuple_element_t<Type_Index, types>;
     using type_serialiser = serialiser<type>;
@@ -126,4 +164,33 @@ template <trivially_serialisable T>
     serialise_state state{ bytes_written };
     serialiser<T>::serialise(object, buffer, state);
     return state.bytes_written + bytes_written;
+}
+
+template <size_t Type_Index = 0, size_t Offset = 0, size_t Stack_Offset = 0, trivially_serialisable T>
+void deserialise(deserialise_state<T> &state, const byte_buffer auto &buffer) {
+    using types = typename serialiser<T>::types;
+    using type = std::tuple_element_t<Type_Index, types>;
+    using type_serialiser = serialiser<type>;
+
+    const size_t read_size = sizeof(T) - std::min(sizeof(T), state.bytes_to_skip);
+    const std::byte *source = buffer.data() + state.bytes_to_skip;
+    std::byte *destination = reinterpret_cast<std::byte *>(&state.value) + Offset;
+    std::memcpy(destination, source, read_size);
+
+    state.bytes_to_skip -= std::min(read_size, state.bytes_to_skip);
+    state.bytes_read += read_size;
+
+    // TODO: Use the dispatch trick here instead of recursion.
+    if constexpr (Type_Index + 1 < std::tuple_size_v<types>) {
+        using next_type = std::tuple_element_t<Type_Index + 1, types>;
+        static constexpr size_t next_offset = align<type, next_type>(Offset);
+        deserialise<Type_Index + 1, next_offset>(buffer, state);
+    }
+}
+
+template <trivially_serialisable T>
+[[nodiscard]] deserialise_state<T> deserialise(const byte_buffer auto &buffer, size_t bytes_read = 0) {
+    deserialise_state<T> state{ bytes_read };
+    deserialise(state, buffer);
+    return state;
 }
