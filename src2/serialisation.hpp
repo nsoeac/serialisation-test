@@ -4,14 +4,35 @@
 #include <string>
 #include <stdexcept>
 
-template <typename T, typename... Ts>
-struct constructible_from_tuple;
-
-template <typename T, typename... Ts>
-struct constructible_from_tuple<T, std::tuple<Ts...>> : std::bool_constant<std::constructible_from<T, Ts...>> {};
+struct placeholder {
+    template <typename T>
+    operator T() { return {}; }
+};
 
 template <typename T, typename Tuple>
-concept constructible_from_tuple_types = constructible_from_tuple<T, Tuple>::value;
+struct default_constructible_from_tuple : std::bool_constant<false> {};
+
+template <typename T, typename... Ts>
+struct default_constructible_from_tuple<T, std::tuple<Ts...>>
+    : std::bool_constant<
+          std::default_initializable<T>
+          && std::constructible_from<T, Ts...>
+          && !std::constructible_from<T, Ts..., placeholder>> {};
+
+template <typename T>
+concept trivially_serialisable = std::disjunction_v<
+    std::is_arithmetic<T>,
+    std::conjunction<std::is_array<T>, std::is_arithmetic<std::remove_all_extents_t<T>>>,
+    std::is_enum<T>>;
+
+template <typename T>
+struct serialiser;
+
+template <typename T>
+concept explicitly_serialisable
+    = !trivially_serialisable<T>
+    && requires { typename serialiser<T>::types; }
+    && default_constructible_from_tuple<T, typename serialiser<T>::types>::value;
 
 consteval size_t align(size_t n, size_t m) {
     return ((n / m) + (n % m != 0)) * m;
@@ -32,12 +53,6 @@ concept byte_buffer = requires {
     std::same_as<std::ranges::range_value_t<R>, std::byte>;
 };
 
-template <typename T>
-concept trivially_serialisable = std::disjunction_v<
-    std::is_arithmetic<T>,
-    std::conjunction<std::is_array<T>, std::is_arithmetic<std::remove_all_extents_t<T>>>,
-    std::is_enum<T>>;
-
 struct serialise_state {
     size_t bytes_to_skip;
     size_t bytes_written = 0;
@@ -45,11 +60,7 @@ struct serialise_state {
     serialise_state(size_t bytes_to_skip) noexcept : bytes_to_skip{ bytes_to_skip } {}
 };
 
-template <typename T>
-struct serialiser;
-
-template <byte_buffer R>
-void serialise_bytes(const std::byte *bytes, size_t count, R &buffer, serialise_state &state) {
+void serialise_bytes(const std::byte *bytes, size_t count, byte_buffer auto &buffer, serialise_state &state) {
     const size_t write_size = std::min(count - std::min(count, state.bytes_to_skip), buffer.size());
     const std::byte *source = bytes + state.bytes_to_skip;
     std::byte *destination = buffer.data() + state.bytes_written + state.bytes_to_skip;
@@ -87,10 +98,8 @@ struct serialiser<T> {
     }
 };
 
-template <size_t Type_Index = 0, size_t Offset = 0, typename T, byte_buffer R>
-    requires constructible_from_tuple_types<T, typename serialiser<T>::types>
-    && (!trivially_serialisable<T>)
-[[nodiscard]] void serialise_class(const T &object, R &&buffer, serialise_state &state) {
+template <size_t Type_Index = 0, size_t Offset = 0, explicitly_serialisable T>
+[[nodiscard]] void serialise_class(const T &object, byte_buffer auto &&buffer, serialise_state &state) {
     using types = typename serialiser<T>::types;
     using type = std::tuple_element_t<Type_Index, types>;
     using type_serialiser = serialiser<type>;
@@ -106,17 +115,14 @@ template <size_t Type_Index = 0, size_t Offset = 0, typename T, byte_buffer R>
     }
 }
 
-template <typename T, byte_buffer R>
-    requires constructible_from_tuple_types<T, typename serialiser<T>::types>
-    && (!trivially_serialisable<T>)
-[[nodiscard]] size_t serialise(const T &object, R &&buffer, size_t bytes_written = 0) {
+[[nodiscard]] size_t serialise(const explicitly_serialisable auto &object, byte_buffer auto &&buffer, size_t bytes_written = 0) {
     serialise_state state{ bytes_written };
     serialise_class(object, buffer, state);
     return state.bytes_written + bytes_written;
 }
 
-template <trivially_serialisable T, byte_buffer R>
-[[nodiscard]] size_t serialise(const T &object, R &&buffer, size_t bytes_written = 0) {
+template <trivially_serialisable T>
+[[nodiscard]] size_t serialise(const T &object, byte_buffer auto &&buffer, size_t bytes_written = 0) {
     serialise_state state{ bytes_written };
     serialiser<T>::serialise(object, buffer, state);
     return state.bytes_written + bytes_written;
