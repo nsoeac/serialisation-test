@@ -74,7 +74,7 @@ template <typename T>
 concept serialisable = trivially_serialisable<T> || explicitly_serialisable<T>;
 
 template <typename T>
-struct deserialise_stack_element;
+struct deserialise_stack_element {};
 
 template <trivially_serialisable T>
 struct deserialise_stack_element<T> {};
@@ -106,7 +106,7 @@ struct deserialise_state {
 };
 
 consteval size_t align(size_t n, size_t m) {
-    return ((n / m) + (n % m != 0)) * m;
+    return ((n / m) + ((n % m) != 0)) * m;
 }
 
 template <typename T, typename U>
@@ -125,7 +125,7 @@ consteval size_t member_offset(size_t offset = 0) {
     if constexpr (I == N) {
         return offset;
     } else {
-        return stack_offset<T, N, I + 1>(align<nth_member<T, I>, nth_member<T, I + 1>>(offset));
+        return member_offset<T, N, I + 1>(align<nth_member<T, I>, nth_member<T, I + 1>>(offset));
     }
 }
 
@@ -209,6 +209,17 @@ struct serialiser<T> {
 
         serialiser<size_type>::serialise(static_cast<size_type>(string_size), buffer, state);
         serialise_bytes(string.data(), string_size, buffer, state);
+    }
+};
+
+template <serialisable T>
+struct serialiser<std::vector<T>> {
+    using types = std::tuple<std::vector<T>>;
+
+    static void serialise(const std::vector<T> &object, byte_buffer auto &buffer, serialise_state &state) {
+        for (const T &subobject : object) {
+            serialiser<T>::serialise(subobject, buffer, state);
+        }
     }
 };
 
