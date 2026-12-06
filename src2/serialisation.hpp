@@ -84,17 +84,17 @@ struct deserialise_stack_element<T> {
     uint16_t string_size;
 };
 
-template <serialisable T, typename Types>
+template <typename Tuple>
 struct deserialise_stack_base;
 
 // deserialise_stack is checked for standard layout in deserialise_state.
 // The (mandatory) empty base optimisation allows for the stack to have a well-defined layout if the stack elements are subclasses.
 // The second level of inheritance is just to make the declaration of the stack in deserialise_state nicer.
-template <serialisable T, typename... Types>
-struct deserialise_stack_base<T, std::tuple<Types...>> : deserialise_stack_element<Types...> {};
+template <typename... Types>
+struct deserialise_stack_base<std::tuple<Types...>> : deserialise_stack_element<Types>... {};
 
 template <serialisable T>
-struct deserialise_stack : deserialise_stack_base<T, members<T>> {};
+struct deserialise_stack : deserialise_stack_base<members<T>> {};
 
 template <serialisable T>
     requires std::is_standard_layout_v<deserialise_stack<T>>
@@ -257,7 +257,8 @@ template <serialisable T>
     return state;
 }
 
-template <size_t N = 0, string_serialisable T>
+template <size_t N = 0, serialisable T>
+    requires string_serialisable<nth_member<T, N>>
 void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
     using size_type = uint16_t;
 
@@ -276,7 +277,8 @@ void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &sta
     read_bytes(string.data(), stack.string_size, buffer, state);
 }
 
-template <size_t N = 0, trivially_serialisable T>
+template <size_t N = 0, serialisable T>
+    requires trivially_serialisable<nth_member<T, N>>
 void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
     auto &member = get_member<N>(state);
     read_bytes(&member, sizeof(member), buffer, state);
