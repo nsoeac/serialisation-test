@@ -88,6 +88,11 @@ void test_string() {
 }
 
 int main() {
+    using t = typename ops<std::tuple<int, int, std::string>>::type;
+    static_assert(std::same_as<std::tuple_element_t<0, t>, copy_op<0, 4>>);
+    static_assert(std::same_as<std::tuple_element_t<1, t>, copy_op<4, 4>>);
+    static_assert(std::same_as<std::tuple_element_t<2, t>, copy_string_op<8>>);
+
     auto buffer = test_serialise_loose();
     test_deserialise_loose(buffer);
     test_deserialise_loose_string();

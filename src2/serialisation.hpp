@@ -66,6 +66,86 @@ struct vector_serialisable : std::bool_constant<false> {};
 template <typename T>
 struct vector_serialisable<std::vector<T>> : std::bool_constant<true> {};
 
+template <size_t Offset, size_t Size>
+struct copy_op {
+    static constexpr size_t offset = Offset;
+    static constexpr size_t size = Size;
+};
+
+template <size_t Offset>
+struct copy_string_op {
+    static constexpr size_t offset = Offset;
+};
+
+template <typename R>
+concept string = requires {
+    std::ranges::contiguous_range<R>;
+    std::ranges::sized_range<R>;
+    std::same_as<std::ranges::range_value_t<R>, char>;
+};
+
+template <typename T, size_t Offset>
+using op = std::conditional_t<
+    string<T>,
+    copy_string_op<Offset>,
+    copy_op<Offset, sizeof(T)>>;
+
+template <typename Tuple>
+struct ops;
+
+template <typename T, typename... Ts>
+struct append_to_tuple;
+
+template <typename T, typename... Ts>
+struct append_to_tuple<T, std::tuple<Ts...>> {
+    using type = std::tuple<Ts..., T>;
+};
+
+consteval size_t align(size_t n, size_t m) {
+    return ((n / m) + ((n % m) != 0)) * m;
+}
+
+template <typename T, typename U>
+consteval size_t align(size_t offset) {
+    size_t t_end = offset + sizeof(T);
+    size_t next_t_start = align(t_end, std::alignment_of_v<T>);
+    size_t u_start = align(next_t_start, std::alignment_of_v<U>);
+    return u_start;
+}
+
+template <size_t N, typename T, size_t I = 0>
+consteval size_t nth_offset(size_t offset = 0) {
+    if constexpr (I == N) {
+        return offset;
+    } else {
+        using current = std::tuple_element_t<I, T>;
+        using next = std::tuple_element_t<I + 1, T>;
+        size_t next_offset = align<current, next>(offset);
+        return nth_offset<N, T, I + 1>(next_offset);
+    }
+}
+
+template <typename T, size_t I = 0, typename Result = std::monostate>
+consteval auto make_ops() {
+    if constexpr (I == std::tuple_size_v<T>) {
+        return Result{};
+    } else {
+        using current_op = op<std::tuple_element_t<I, T>, nth_offset<I, T>()>;
+        if constexpr (I == 0) {
+            using result = std::tuple<current_op>;
+            return make_ops<T, I + 1, result>();
+        } else {
+            using result = typename append_to_tuple<current_op, Result>::type;
+            return make_ops<T, I + 1, result>();
+        }
+    }
+}
+
+template <typename... Types>
+struct ops<std::tuple<Types...>> {
+    using type = decltype(make_ops<std::tuple<Types...>>());
+};
+
 template <typename T, typename U = std::remove_cvref_t<T>>
 concept explicitly_serialisable
     = string_serialisable<T>
@@ -109,18 +189,6 @@ struct deserialise_state {
     size_t bytes_to_skip = 0;
     size_t bytes_read = 0;
 };
-
-consteval size_t align(size_t n, size_t m) {
-    return ((n / m) + ((n % m) != 0)) * m;
-}
-
-template <typename T, typename U>
-consteval size_t align(size_t offset) {
-    size_t t_end = offset + sizeof(T);
-    size_t next_t_start = align(t_end, std::alignment_of_v<T>);
-    size_t u_start = align(next_t_start, std::alignment_of_v<U>);
-    return u_start;
-}
 
 template <typename T, size_t N>
 using nth_member = std::tuple_element_t<N, members<T>>;
