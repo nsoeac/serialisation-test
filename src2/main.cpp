@@ -52,7 +52,7 @@ void test_deserialise_loose_string() {
     std::string string{ "Hello, World!" };
     auto result = serialise(string, buffer);
 
-    deserialise_state<std::string> state{ 0 };
+    deserialise_state<std::string> state;
     deserialise(buffer, state);
 
     assert(state.value == string);

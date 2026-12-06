@@ -30,6 +30,15 @@ template <typename T>
 struct serialiser;
 
 template <typename T>
+using members = typename serialiser<T>::types;
+
+template <typename T, size_t N>
+using nth_member = std::tuple_element_t<N, members<T>>;
+
+template <typename T>
+constexpr size_t member_count = std::tuple_size_v<members<T>>;
+
+template <typename T>
 concept string_serialisable = std::convertible_to<T, std::string_view>;
 
 template <typename T>
@@ -54,6 +63,7 @@ consteval size_t align(size_t offset) {
     return u_start;
 }
 
+// TODO: Making everything generic on this will cause bloat.
 template <typename R>
 concept byte_buffer = requires {
     std::ranges::contiguous_range<R>;
@@ -79,14 +89,38 @@ struct deserialise_stack_element<T> {
     uint16_t string_size;
 };
 
+template <typename T, size_t N>
+using nth_stack_element = deserialise_stack_element<nth_member<T, N>>;
+
 template <serialisable T, typename Types>
 struct deserialise_stack_base;
 
+// deserialise_stack is checked for standard layout in deserialise_state.
+// The (mandatory) empty base optimisation allows for the stack to have a well-defined layout if the stack elements are subclasses.
+// The second level of inheritance is just to make the declaration of the stack in deserialise_state nicer.
 template <serialisable T, typename... Types>
 struct deserialise_stack_base<T, std::tuple<Types...>> : deserialise_stack_element<Types...> {};
 
 template <serialisable T>
-struct deserialise_stack : deserialise_stack_base<T, typename serialiser<T>::types> {};
+struct deserialise_stack : deserialise_stack_base<T, members<T>> {};
+
+template <serialisable T, size_t N, size_t I = 0>
+consteval size_t stack_offset(size_t offset = 0) {
+    if constexpr (I == N) {
+        return offset;
+    } else {
+        return stack_offset<T, N, I + 1>(align<nth_stack_element<T, I>, nth_stack_element<T, I + 1>>(offset));
+    }
+}
+
+template <serialisable T, size_t N, size_t I = 0>
+consteval size_t member_offset(size_t offset = 0) {
+    if constexpr (I == N) {
+        return offset;
+    } else {
+        return stack_offset<T, N, I + 1>(align<nth_member<T, I>, nth_member<T, I + 1>>(offset));
+    }
+}
 
 template <serialisable T>
     requires std::is_standard_layout_v<deserialise_stack<T>>
@@ -94,11 +128,36 @@ struct deserialise_state {
     T value;
     deserialise_stack<T> stack;
 
-    size_t bytes_to_skip;
-    size_t bytes_read = 0;
+    template <size_t N>
+    using nth_member = nth_member<T, N>;
 
-    deserialise_state(size_t bytes_to_skip) noexcept : bytes_to_skip{ bytes_to_skip } {}
+    static constexpr size_t member_count = member_count<T>;
+
+    size_t bytes_to_skip = 0;
+    size_t bytes_read = 0;
 };
+
+template <typename T, typename U>
+using const_if_const = std::conditional_t<std::is_const_v<T>, std::add_const_t<U>, U>;
+
+template <size_t N, typename T, typename U = std::remove_cvref_t<T>>
+decltype(auto) get_member(T &value) {
+    static constexpr size_t offset = member_offset<U, N>();
+    auto &member = *reinterpret_cast<const_if_const<T, nth_member<U, N>> *>(reinterpret_cast<const_if_const<T, std::byte> *>(&value) + offset);
+    return member;
+}
+
+template <size_t N, typename T>
+auto &get_member(deserialise_state<T> &state) {
+    return get_member<N>(state.value);
+}
+
+template <size_t N, typename T>
+auto &get_stack(deserialise_state<T> &state) {
+    static constexpr size_t offset = stack_offset<T, N>();
+    auto &stack = *reinterpret_cast<nth_stack_element<T, N> *>(reinterpret_cast<std::byte *>(&state.stack) + offset);
+    return stack;
+}
 
 void serialise_bytes(const std::byte *bytes, size_t count, byte_buffer auto &buffer, serialise_state &state) {
     assert(state.bytes_written <= buffer.size());
@@ -112,6 +171,22 @@ void serialise_bytes(const std::byte *bytes, size_t count, byte_buffer auto &buf
 
     state.bytes_to_skip -= std::min(write_size, state.bytes_to_skip);
     state.bytes_written += write_size;
+}
+
+size_t read_bytes(void *bytes, size_t count, const byte_buffer auto &buffer, size_t &bytes_read, size_t &bytes_to_skip) {
+    assert(bytes_read <= buffer.size());
+
+    const size_t bytes_remaining = buffer.size() - bytes_read;
+    const size_t bytes_requested = count - std::min(count, bytes_to_skip);
+    const size_t read_size = std::min(bytes_requested, bytes_remaining);
+    const std::byte *source = buffer.data() + bytes_to_skip + bytes_read;
+    std::byte *destination = reinterpret_cast<std::byte *>(bytes) + bytes_to_skip;
+    std::memcpy(destination, source, read_size);
+
+    bytes_to_skip -= std::min(read_size, bytes_to_skip);
+    bytes_read += read_size;
+
+    return read_size;
 }
 
 template <trivially_serialisable T>
@@ -142,20 +217,14 @@ struct serialiser<T> {
     }
 };
 
-template <size_t Type_Index = 0, size_t Offset = 0, explicitly_serialisable T>
+template <size_t N = 0, size_t Offset = 0, explicitly_serialisable T>
 void serialise_class(const T &object, byte_buffer auto &&buffer, serialise_state &state) {
-    using types = typename serialiser<T>::types;
-    using type = std::tuple_element_t<Type_Index, types>;
-    using type_serialiser = serialiser<type>;
-
-    const type &value = *reinterpret_cast<const type *>(reinterpret_cast<const std::byte *>(&object) + Offset);
-    type_serialiser::serialise(value, buffer, state);
+    const auto &value = get_member<N>(object);
+    serialiser<nth_member<T, N>>::serialise(value, buffer, state);
 
     // TODO: Use the dispatch trick here instead of recursion.
-    if constexpr (Type_Index + 1 < std::tuple_size_v<types>) {
-        using next_type = std::tuple_element_t<Type_Index + 1, types>;
-        static constexpr size_t next_offset = align<type, next_type>(Offset);
-        serialise_class<Type_Index + 1, next_offset>(object, buffer, state);
+    if constexpr (N + 1 < member_count<T>) {
+        serialise_class<N + 1>(object, buffer, state);
     }
 }
 
@@ -172,87 +241,49 @@ template <trivially_serialisable T>
     return state.bytes_written + bytes_written;
 }
 
-// TODO: Move this elsewhere.
-using string_size_type = uint16_t;
+template <size_t N = 0, string_serialisable T>
+void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state = {}) {
+    using size_type = uint16_t;
 
-template <string_serialisable T>
-size_t deserialise_string_size(deserialise_stack_element<T> &string_size, auto &state, const byte_buffer auto &buffer) {
-    const size_t read_size = sizeof(string_size_type) - std::min(sizeof(string_size_type), state.bytes_to_skip);
-    const std::byte *source = buffer.data() + state.bytes_to_skip;
-    std::byte *destination = reinterpret_cast<std::byte *>(&string_size);
-    std::memcpy(destination, source, read_size);
+    auto &stack = get_stack<N>(state);
+    const size_t size_bytes_read = read_bytes(&stack.string_size, sizeof(stack.string_size), buffer, state.bytes_read, state.bytes_to_skip);
 
-    state.bytes_to_skip -= std::min(read_size, state.bytes_to_skip);
-    state.bytes_read += read_size;
+    assert(size_bytes_read <= sizeof(size_type));
 
-    return read_size;
-}
-
-template <size_t Type_Index = 0, size_t Offset = 0, size_t Stack_Offset = 0, string_serialisable T>
-void deserialise(const byte_buffer auto &buffer, deserialise_state<T> &state = {}) {
-    using types = typename serialiser<T>::types;
-    using type = std::tuple_element_t<Type_Index, types>;
-    using stack_element = deserialise_stack_element<type>;
-
-    // TODO: Working this out can be done in deserialise_state<T> with reference to Type_Index.
-    stack_element &stack = *reinterpret_cast<stack_element *>(reinterpret_cast<std::byte *>(&state.stack) + Stack_Offset);
-    const size_t size_bytes_read = deserialise_string_size(stack, state, buffer);
-
-    assert(size_bytes_read <= sizeof(string_size_type));
-
-    if (size_bytes_read != sizeof(string_size_type)) {
+    if (size_bytes_read != sizeof(size_type)) {
         return;
     }
 
-    std::string &string = *reinterpret_cast<std::string *>(reinterpret_cast<std::byte *>(&state.value) + Offset);
+    std::string &string = get_member<N>(state);
     string.resize(stack.string_size);
 
-    const size_t read_size = stack.string_size - std::min(static_cast<size_t>(stack.string_size), state.bytes_to_skip);
-    const std::byte *source = buffer.data() + sizeof(string_size_type) + state.bytes_to_skip;
-    std::byte *destination = reinterpret_cast<std::byte *>(string.data()) + state.bytes_to_skip;
-    std::memcpy(destination, source, read_size);
+    read_bytes(string.data(), stack.string_size, buffer, state.bytes_read, state.bytes_to_skip);
+}
 
-    state.bytes_to_skip -= std::min(read_size, state.bytes_to_skip);
-    state.bytes_read += read_size;
+template <size_t N = 0, trivially_serialisable T>
+void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
+    auto &member = get_member<N>(state);
+    read_bytes(&member, sizeof(member), buffer, state.bytes_read, state.bytes_to_skip);
+}
+
+template <size_t N = 0, serialisable T>
+void deserialise_outer(const byte_buffer auto &buffer, deserialise_state<T> &state) {
+    deserialise_inner<N>(buffer, state);
 
     // TODO: Use the dispatch trick here instead of recursion.
-    if constexpr (Type_Index + 1 < std::tuple_size_v<types>) {
-        using next_type = std::tuple_element_t<Type_Index + 1, types>;
-        using next_stack_element = deserialise_stack_element<next_type>;
-        static constexpr size_t next_offset = align<type, next_type>(Offset);
-        static constexpr size_t next_stack_offset = align<stack_element, next_stack_element>(Stack_Offset);
-        deserialise<Type_Index + 1, next_offset, next_stack_offset>(buffer, state);
+    if constexpr (N + 1 < state.member_count) {
+        deserialise_outer<N + 1>(buffer, state);
     }
 }
 
-template <size_t Type_Index = 0, size_t Offset = 0, size_t Stack_Offset = 0, trivially_serialisable T>
+template <serialisable T>
 void deserialise(const byte_buffer auto &buffer, deserialise_state<T> &state) {
-    using types = typename serialiser<T>::types;
-    using type = std::tuple_element_t<Type_Index, types>;
-    using type_serialiser = serialiser<type>;
-    using stack_element = deserialise_stack_element<type>;
-
-    const size_t read_size = sizeof(T) - std::min(sizeof(T), state.bytes_to_skip);
-    const std::byte *source = buffer.data() + state.bytes_to_skip;
-    std::byte *destination = reinterpret_cast<std::byte *>(&state.value) + Offset;
-    std::memcpy(destination, source, read_size);
-
-    state.bytes_to_skip -= std::min(read_size, state.bytes_to_skip);
-    state.bytes_read += read_size;
-
-    // TODO: Use the dispatch trick here instead of recursion.
-    if constexpr (Type_Index + 1 < std::tuple_size_v<types>) {
-        using next_type = std::tuple_element_t<Type_Index + 1, types>;
-        using next_stack_element = deserialise_stack_element<next_type>;
-        static constexpr size_t next_offset = align<type, next_type>(Offset);
-        static constexpr size_t next_stack_offset = align<stack_element, next_stack_element>(Stack_Offset);
-        deserialise<Type_Index + 1, next_offset, next_stack_offset>(buffer, state);
-    }
+    deserialise_outer(buffer, state);
 }
 
-template <trivially_serialisable T>
-[[nodiscard]] deserialise_state<T> deserialise(const byte_buffer auto &buffer, size_t bytes_read = 0) {
-    deserialise_state<T> state{ bytes_read };
+template <serialisable T>
+[[nodiscard]] deserialise_state<T> deserialise(const byte_buffer auto &buffer) {
+    deserialise_state<T> state;
     deserialise(buffer, state);
     return state;
 }
