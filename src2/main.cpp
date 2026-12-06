@@ -24,15 +24,15 @@ std::vector<std::byte> test_serialise_loose() {
     Network_Status network_status = Network_Status::Online;
 
     std::vector<std::byte> buffer(4);
-    size_t bytes_written = serialise(timeout_ms, buffer);
+    auto state = serialise(timeout_ms, buffer);
 
     buffer.resize(8);
-    bytes_written = serialise(timeout_ms, buffer, bytes_written);
-    assert(bytes_written == sizeof(timeout_ms));
+    serialise(timeout_ms, buffer, state);
+    assert(state.bytes_read == 4);
 
     buffer.resize(16);
-    bytes_written = serialise(network_status, std::span<std::byte>{ buffer.begin() + bytes_written, buffer.end() });
-    assert(bytes_written == sizeof(network_status));
+    state = serialise(network_status, std::span<std::byte>{ buffer.begin() + sizeof(timeout_ms), buffer.end() });
+    assert(state.bytes_read == sizeof(network_status));
 
     return buffer;
 }
@@ -65,16 +65,16 @@ void test_class() {
     network.status = Network_Status::Online;
 
     std::vector<std::byte> buffer(28);
-    size_t bytes_written = serialise(network, buffer);
-    assert(bytes_written == 26);
+    auto state = serialise(network, buffer);
+    assert(state.bytes_read == 26);
 }
 
 void test_string() {
     std::string_view string = "Hello, World!";
 
     std::vector<std::byte> buffer(16);
-    size_t bytes_written = serialise(string, buffer);
-    assert(bytes_written == 15);
+    auto state = serialise(string, buffer);
+    assert(state.bytes_read == 15);
 }
 
 int main() {
