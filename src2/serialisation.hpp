@@ -3,6 +3,7 @@
 #include <ranges>
 #include <string>
 #include <stdexcept>
+#include <cassert>
 
 struct placeholder {
     template <typename T>
@@ -100,7 +101,11 @@ struct deserialise_state {
 };
 
 void serialise_bytes(const std::byte *bytes, size_t count, byte_buffer auto &buffer, serialise_state &state) {
-    const size_t write_size = std::min(count - std::min(count, state.bytes_to_skip), buffer.size());
+    assert(state.bytes_written <= buffer.size());
+
+    const size_t bytes_remaining = buffer.size() - state.bytes_written;
+    const size_t bytes_requested = count - std::min(count, state.bytes_to_skip);
+    const size_t write_size = std::min(bytes_requested, bytes_remaining);
     const std::byte *source = bytes + state.bytes_to_skip;
     std::byte *destination = buffer.data() + state.bytes_written + state.bytes_to_skip;
     std::memcpy(destination, source, write_size);
@@ -193,9 +198,7 @@ void deserialise(const byte_buffer auto &buffer, deserialise_state<T> &state = {
     stack_element &stack = *reinterpret_cast<stack_element *>(reinterpret_cast<std::byte *>(&state.stack) + Stack_Offset);
     const size_t size_bytes_read = deserialise_string_size(stack, state, buffer);
 
-    if (!(size_bytes_read <= sizeof(string_size_type))) {
-        throw "TODO: Remove this";
-    }
+    assert(size_bytes_read <= sizeof(string_size_type));
 
     if (size_bytes_read != sizeof(string_size_type)) {
         return;

@@ -1,7 +1,6 @@
 #include "serialisation.hpp"
 
 #include <vector>
-#include <cassert>
 #include <span>
 
 enum class Network_Status : uint32_t {
