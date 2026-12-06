@@ -13,11 +13,13 @@ struct Network {
     std::string name;
     uint64_t timeout_ms;
     Network_Status status;
+    std::vector<uint32_t> device_ids;
+    bool operator==(const Network &) const = default;
 };
 
 template <>
 struct serialiser<Network> {
-    using types = std::tuple<std::string, uint64_t, Network_Status>;
+    using types = std::tuple<std::string, uint64_t, Network_Status, std::vector<uint32_t>>;
 };
 
 std::vector<std::byte> test_serialise_loose() {
@@ -64,13 +66,17 @@ void test_class() {
     network.name = "Home Network";
     network.timeout_ms = 5'000;
     network.status = Network_Status::Online;
+    network.device_ids.resize(50);
+    std::iota(network.device_ids.begin(), network.device_ids.end(), 0);
 
     std::vector<std::byte> buffer(250);
     auto state = serialise(network, buffer);
-    assert(state.bytes_read == 26);
+    assert(state.bytes_read == 226);
     buffer.resize(state.bytes_read);
 
     auto deserialise_state = deserialise<Network>(buffer);
+    Network &deserialised = deserialise_state.value;
+    assert(deserialised == network);
 }
 
 void test_string() {

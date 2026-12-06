@@ -1,7 +1,5 @@
 #pragma once
 
-#include <ranges>
-#include <string>
 #include <stdexcept>
 #include <cassert>
 #include <vector>
@@ -62,9 +60,16 @@ constexpr size_t member_count = std::tuple_size_v<members<T>>;
 template <typename T>
 concept string_serialisable = std::convertible_to<T, std::string_view>;
 
+template <typename T>
+struct vector_serialisable : std::bool_constant<false> {};
+
+template <typename T>
+struct vector_serialisable<std::vector<T>> : std::bool_constant<true> {};
+
 template <typename T, typename U = std::remove_cvref_t<T>>
 concept explicitly_serialisable
     = string_serialisable<T>
+    || vector_serialisable<T>::value
     || (!trivially_serialisable<U>
         && !implicitly_serialisable<U>
         && requires { typename serialiser<U>::types; }
@@ -257,9 +262,13 @@ template <serialisable T>
     return state;
 }
 
-template <size_t N = 0, serialisable T>
-    requires string_serialisable<nth_member<T, N>>
-void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
+template <size_t N = 0, serialisable T, trivially_serialisable U>
+void deserialise_value(const byte_buffer auto &buffer, deserialise_state<T> &state, U &member) {
+    read_bytes(&member, sizeof(member), buffer, state);
+}
+
+template <size_t N = 0, serialisable T, string_serialisable U>
+void deserialise_value(const byte_buffer auto &buffer, deserialise_state<T> &state, U &string) {
     using size_type = uint16_t;
 
     auto &stack = get_stack<N>(state);
@@ -271,17 +280,39 @@ void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &sta
         return;
     }
 
-    std::string &string = get_member<N>(state);
     string.resize(stack.string_size);
 
     read_bytes(string.data(), stack.string_size, buffer, state);
 }
 
 template <size_t N = 0, serialisable T>
+    requires string_serialisable<nth_member<T, N>>
+void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
+    std::string &string = get_member<N>(state);
+    deserialise_value<N>(buffer, state, string);
+}
+
+template <size_t N = 0, serialisable T>
     requires trivially_serialisable<nth_member<T, N>>
 void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
     auto &member = get_member<N>(state);
-    read_bytes(&member, sizeof(member), buffer, state);
+    deserialise_value<N>(buffer, state, member);
+}
+
+template <size_t N = 0, serialisable T>
+    requires vector_serialisable<nth_member<T, N>>::value
+void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
+    using value_type = typename nth_member<T, N>::value_type;
+    std::vector<value_type> &vector = get_member<N>(state);
+    for (size_t i = 0; state.bytes_read < buffer.size(); ++i) {
+        if (i < vector.size()) {
+            deserialise_value<N>(buffer, state, vector[i]);
+        } else {
+            assert(i == vector.size());
+            vector.emplace_back();
+            deserialise_value<N>(buffer, state, vector.back());
+        }
+    }
 }
 
 template <size_t N = 0, serialisable T>
