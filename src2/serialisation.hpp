@@ -6,6 +6,15 @@
 #include <array>
 #include <variant>
 
+template <typename T>
+struct is_vector_helper : std::bool_constant<false> {};
+
+template <typename T>
+struct is_vector_helper<std::vector<T>> : std::bool_constant<true> {};
+
+template <typename T>
+concept vector = is_vector_helper<T>::value;
+
 struct placeholder {
     template <typename T>
     operator T() { return {}; }
@@ -23,6 +32,9 @@ struct default_constructible_from_tuple<T, std::tuple<Ts...>>
 
 template <typename T, typename U>
 using const_if_const = std::conditional_t<std::is_const_v<T>, std::add_const_t<U>, U>;
+
+template <typename T>
+concept string_like = std::convertible_to<T, std::string_view>;
 
 // TODO: Making everything generic on this will cause bloat.
 template <typename R>
@@ -49,20 +61,18 @@ struct serialise_state {
 };
 
 template <typename T>
-concept implicitly_serialisable = requires(const T object, std::vector<std::byte> buffer, serialise_state state) {
-    { serialiser<T>::serialise(object, buffer, state) } -> std::same_as<void>;
-};
+concept implicitly_serialisable = trivially_serialisable<T> || string_like<T>;
 
 template <typename T>
 struct types_of;
 
-template <trivially_serialisable T>
+template <implicitly_serialisable T>
 struct types_of<T> {
     using types = std::tuple<T>;
 };
 
 template <typename T>
-    requires(!trivially_serialisable<T>)
+    requires(!implicitly_serialisable<T>)
 struct types_of<T> {
     using types = typename serialiser<T>::types;
 };
@@ -73,28 +83,6 @@ using types = typename types_of<T>::types;
 template <typename T>
 constexpr size_t type_count = std::tuple_size_v<types<T>>;
 
-template <typename T>
-concept string_serialisable = std::convertible_to<T, std::string_view>;
-
-template <typename T>
-struct vector_serialisable : std::bool_constant<false> {};
-
-template <typename T>
-struct vector_serialisable<std::vector<T>> : std::bool_constant<true> {};
-
-struct copy_op_tag {};
-
-template <size_t Offset, size_t Size>
-struct copy_op : copy_op_tag {
-    static constexpr size_t offset = Offset;
-    static constexpr size_t size = Size;
-};
-
-template <size_t Offset>
-struct copy_string_op {
-    static constexpr size_t offset = Offset;
-};
-
 template <typename R>
 concept string = requires {
     std::ranges::contiguous_range<R>;
@@ -102,22 +90,20 @@ concept string = requires {
     std::same_as<std::ranges::range_value_t<R>, char>;
 };
 
-template <typename T, size_t Offset>
-using op = std::conditional_t<
-    string<T>,
-    copy_string_op<Offset>,
-    copy_op<Offset, sizeof(T)>>;
-
-struct new_copy_op {
+struct copy_op {
     size_t offset{};
     size_t size{};
 };
 
-struct new_copy_string_op {
+struct copy_string_op {
     size_t offset{};
 };
 
-using new_op = std::variant<new_copy_op, new_copy_string_op>;
+struct copy_trailing_vector_op {
+    size_t offset{};
+};
+
+using op = std::variant<copy_op, copy_string_op, copy_trailing_vector_op>;
 
 template <typename... Ts>
 struct overloads : Ts... {
@@ -137,9 +123,9 @@ constexpr size_t align(size_t offset) {
 }
 
 template <typename... Ts>
-consteval std::vector<new_op> make_new_ops_inner(std::tuple<Ts...>) {
+consteval std::vector<op> make_ops_impl(std::tuple<Ts...>) {
     using Tuple = std::tuple<Ts...>;
-    std::vector<new_op> new_ops;
+    std::vector<op> new_ops;
     size_t offset = 0;
 
     // Base case.
@@ -147,46 +133,46 @@ consteval std::vector<new_op> make_new_ops_inner(std::tuple<Ts...>) {
     {
         using type = std::tuple_element_t<0, Tuple>;
         if constexpr (std::convertible_to<type, std::string_view>) {
-            new_ops.push_back(new_copy_string_op{ offset });
+            new_ops.push_back(copy_string_op{ offset });
+        } else if constexpr (trivially_serialisable<type>) {
+            new_ops.push_back(copy_op{ offset, sizeof(type) });
         } else {
-            static_assert(trivially_serialisable<type>);
-            new_ops.push_back(new_copy_op{ offset, sizeof(type) });
+            static_assert(vector<type> && std::tuple_size_v<Tuple> == 1);
+            new_ops.push_back(copy_trailing_vector_op{ offset });
         }
     }
 
-    auto for_each_subsequent_case = [&]<size_t I>() constexpr {
+    auto do_subsequent_case = [&]<size_t I>() constexpr {
         constexpr size_t i = I + 1;
         using curr = std::tuple_element_t<i, Tuple>;
         using prev = std::tuple_element_t<i - 1, Tuple>;
 
         offset = align<prev, curr>(offset);
 
-        if constexpr (std::convertible_to<curr, std::string_view>) {
-            new_ops.push_back(new_copy_string_op{ offset });
+        if constexpr (trivially_serialisable<curr>) {
+            if (std::holds_alternative<copy_op>(new_ops.back())) {
+                copy_op &back = std::get<copy_op>(new_ops.back());
+                if (back.offset + back.size == offset) {
+                    back.size += sizeof(curr);
+                } else {
+                    new_ops.push_back(copy_op{ offset, sizeof(curr) });
+                }
+            } else {
+                new_ops.push_back(copy_op{ offset });
+            }
+        } else if constexpr (string_like<curr>) {
+            new_ops.push_back(copy_string_op{ offset });
+        } else if constexpr (vector<curr>) {
+            static_assert(i == std::tuple_size_v < Tuple > -1);
+            new_ops.push_back(copy_trailing_vector_op{ offset });
         } else {
-            static_assert(trivially_serialisable<curr>);
-            auto handlers = overloads{
-                [&](new_copy_op prev_op) {
-                    if (prev_op.offset + prev_op.size == offset) {
-                        new_ops.pop_back();
-                        prev_op.size += sizeof(curr);
-                        new_ops.push_back(prev_op);
-                    } else {
-                        new_ops.push_back(new_copy_op{ offset, sizeof(curr) });
-                    }
-                },
-                [&](new_copy_string_op) {
-                    new_ops.push_back(new_copy_op{ offset, sizeof(curr) });
-                },
-            };
-
-            std::visit(handlers, new_ops.back());
+            throw "Unhandled type";
         }
     };
 
     if constexpr (sizeof...(Ts) > 1) {
         [&]<size_t... Is>(std::index_sequence<Is...>) constexpr {
-            (for_each_subsequent_case.template operator()<Is>(), ...);
+            (do_subsequent_case.template operator()<Is>(), ...);
         }(std::make_index_sequence<sizeof...(Ts) - 1>{});
     }
 
@@ -194,16 +180,16 @@ consteval std::vector<new_op> make_new_ops_inner(std::tuple<Ts...>) {
 }
 
 template <typename... Ts>
-consteval size_t get_new_ops_count(std::tuple<Ts...>) {
-    return make_new_ops_inner(std::tuple<Ts...>{}).size();
+consteval size_t get_ops_count(std::tuple<Ts...>) {
+    return make_ops_impl(std::tuple<Ts...>{}).size();
 }
 
 template <typename... Ts>
-consteval auto make_new_ops(std::tuple<Ts...>) {
-    constexpr size_t size = get_new_ops_count(std::tuple<Ts...>{});
-    auto new_ops = make_new_ops_inner(std::tuple<Ts...>{});
+consteval auto make_ops(std::tuple<Ts...>) {
+    constexpr size_t size = get_ops_count(std::tuple<Ts...>{});
+    auto new_ops = make_ops_impl(std::tuple<Ts...>{});
     return [&]<size_t... Is>(std::index_sequence<Is...>) {
-        return std::array<new_op, size>{ new_ops[Is]... };
+        return std::array<op, size>{ new_ops[Is]... };
     }(std::make_index_sequence<size>{});
 }
 
@@ -232,8 +218,8 @@ consteval size_t nth_offset(size_t offset = 0) {
 
 template <typename T, typename U = std::remove_cvref_t<T>>
 concept explicitly_serialisable
-    = string_serialisable<T>
-    || vector_serialisable<T>::value
+    = string_like<T>
+    || vector<T>
     || (!trivially_serialisable<U>
         && !implicitly_serialisable<U>
         && requires { typename serialiser<U>::types; }
@@ -248,7 +234,7 @@ struct deserialise_stack_element {};
 template <trivially_serialisable T>
 struct deserialise_stack_element<T> {};
 
-template <string_serialisable T>
+template <string_like T>
 struct deserialise_stack_element<T> {
     uint16_t string_size;
 };
@@ -352,7 +338,7 @@ struct serialiser<T> {
     }
 };
 
-template <string_serialisable T>
+template <string_like T>
 struct serialiser<T> {
     using types = std::tuple<T>;
     using size_type = uint16_t;
@@ -419,7 +405,7 @@ void deserialise_value(const byte_buffer auto &buffer, deserialise_state<T> &sta
     read_bytes(&member, sizeof(member), buffer, state);
 }
 
-template <size_t N = 0, serialisable T, string_serialisable U>
+template <size_t N = 0, serialisable T, string_like U>
 void deserialise_value(const byte_buffer auto &buffer, deserialise_state<T> &state, U &string) {
     using size_type = uint16_t;
 
@@ -438,7 +424,7 @@ void deserialise_value(const byte_buffer auto &buffer, deserialise_state<T> &sta
 }
 
 template <size_t N = 0, serialisable T>
-    requires string_serialisable<nth_member<T, N>>
+    requires string_like<nth_member<T, N>>
 void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
     std::string &string = get_member<N>(state);
     deserialise_value<N>(buffer, state, string);
@@ -452,7 +438,7 @@ void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &sta
 }
 
 template <size_t N = 0, serialisable T>
-    requires vector_serialisable<nth_member<T, N>>::value
+    requires vector<nth_member<T, N>>
 void deserialise_inner(const byte_buffer auto &buffer, deserialise_state<T> &state) {
     using value_type = typename nth_member<T, N>::value_type;
     std::vector<value_type> &vector = get_member<N>(state);

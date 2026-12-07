@@ -88,7 +88,7 @@ void test_string() {
 }
 
 int main() {
-    constexpr auto new_ops = make_new_ops(std::tuple<int, int, std::string>{});
+    constexpr auto new_ops = make_ops(std::tuple<int, int, std::string, std::vector<std::string>>{});
 
     auto buffer = test_serialise_loose();
     test_deserialise_loose(buffer);
