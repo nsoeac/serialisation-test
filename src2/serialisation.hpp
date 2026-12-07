@@ -216,50 +216,6 @@ consteval size_t nth_offset(size_t offset = 0) {
     }
 }
 
-template <typename T, size_t... Is>
-consteval auto indexed_tuple(std::index_sequence<Is...>) {
-    return std::tuple<std::tuple_element_t<Is, T>...>{};
-}
-
-template <typename T>
-using tuple_pop_back = decltype(indexed_tuple<T>(std::make_index_sequence<std::tuple_size_v<T> - 1>{}));
-
-template <typename T>
-using tuple_back = std::tuple_element_t<std::tuple_size_v<T> - 1, T>;
-
-template <typename T, typename U>
-using tuple_replace_back = std::conditional_t<std::tuple_size_v<T> == 1, std::tuple<U>, typename append_to_tuple<U, tuple_pop_back<T>>::type>;
-
-template <typename Previous, typename Current, typename Result>
-consteval auto optimise_inner_result() {
-    if constexpr (can_combine<Previous, Current>()) {
-        using combined = decltype(combine<Previous, Current>());
-        using result = tuple_replace_back<Result, combined>;
-        return result{};
-    } else {
-        using result = typename append_to_tuple<Current, Result>::type;
-        return result{};
-    }
-}
-
-template <typename Ops, size_t I = 0, typename R>
-consteval auto optimise_inner() {
-    using previous = tuple_back<R>;
-    using current = std::tuple_element_t<I, Ops>;
-    using result = decltype(optimise_inner_result<previous, current, R>());
-    if constexpr (I + 1 != std::tuple_size_v<Ops>) {
-        return optimise_inner<Ops, I + 1, result>();
-    } else {
-        return result{};
-    }
-}
-
-template <typename Ops>
-consteval auto optimise() {
-    static_assert(std::tuple_size_v<Ops> == 3);
-    return optimise_inner<Ops, 1, std::tuple<std::tuple_element_t<0, Ops>>>();
-}
-
 template <typename T, typename U = std::remove_cvref_t<T>>
 concept explicitly_serialisable
     = string_serialisable<T>
