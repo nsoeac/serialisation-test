@@ -110,12 +110,12 @@ struct overloads : Ts... {
     using Ts::operator()...;
 };
 
-consteval size_t align(size_t n, size_t m) {
+constexpr size_t align(size_t n, size_t m) {
     return ((n / m) + ((n % m) != 0)) * m;
 }
 
 template <typename T, typename U>
-consteval size_t align(size_t offset) {
+constexpr size_t align(size_t offset) {
     size_t t_end = offset + sizeof(T);
     size_t next_t_start = align(t_end, std::alignment_of_v<T>);
     size_t u_start = align(next_t_start, std::alignment_of_v<U>);
@@ -124,17 +124,6 @@ consteval size_t align(size_t offset) {
 
 template <typename... Ts>
 consteval std::vector<new_op> make_new_ops_inner(std::tuple<Ts...>) {
-    auto get_aligned_inner = [](size_t n, size_t m) constexpr {
-        return ((n / m) + ((n % m) != 0)) * m;
-    };
-
-    auto get_aligned = [=]<typename T, typename U>(size_t offset) constexpr {
-        size_t t_end = offset + sizeof(T);
-        size_t next_t_start = get_aligned_inner(t_end, std::alignment_of_v<T>);
-        size_t u_start = get_aligned_inner(next_t_start, std::alignment_of_v<U>);
-        return u_start;
-    };
-
     using Tuple = std::tuple<Ts...>;
     std::vector<new_op> new_ops;
     size_t offset = 0;
@@ -156,7 +145,7 @@ consteval std::vector<new_op> make_new_ops_inner(std::tuple<Ts...>) {
         using curr = std::tuple_element_t<i, Tuple>;
         using prev = std::tuple_element_t<i - 1, Tuple>;
 
-        offset = get_aligned.template operator()<prev, curr>(offset);
+        offset = align<prev, curr>(offset);
 
         if constexpr (std::convertible_to<curr, std::string_view>) {
             new_ops.push_back(new_copy_string_op{ offset });
@@ -225,42 +214,6 @@ consteval size_t nth_offset(size_t offset = 0) {
         size_t next_offset = align<current, next>(offset);
         return nth_offset<N, T, I + 1>(next_offset);
     }
-}
-
-template <typename T, size_t I = 0, typename Result = std::monostate>
-consteval auto make_ops() {
-    if constexpr (I == std::tuple_size_v<T>) {
-        return Result{};
-    } else {
-        using current_op = op<std::tuple_element_t<I, T>, nth_offset<I, T>()>;
-        if constexpr (I == 0) {
-            using result = std::tuple<current_op>;
-            return make_ops<T, I + 1, result>();
-        } else {
-            using result = typename append_to_tuple<current_op, Result>::type;
-            return make_ops<T, I + 1, result>();
-        }
-    }
-}
-
-template <typename... Types>
-struct ops<std::tuple<Types...>> {
-    using type = decltype(make_ops<std::tuple<Types...>>());
-};
-
-template <typename T, typename U>
-consteval bool can_combine() {
-    if constexpr (std::derived_from<T, copy_op_tag> && std::derived_from<U, copy_op_tag>) {
-        return T::offset + T::size == U::offset;
-    } else {
-        return false;
-    }
-}
-
-template <typename T, typename U>
-consteval auto combine() {
-    static_assert(can_combine<T, U>());
-    return copy_op<T::offset, T::size + U::size>{};
 }
 
 template <typename T, size_t... Is>
