@@ -92,6 +92,9 @@ int main() {
     static_assert(std::same_as<std::tuple_element_t<0, t>, copy_op<0, 4>>);
     static_assert(std::same_as<std::tuple_element_t<1, t>, copy_op<4, 4>>);
     static_assert(std::same_as<std::tuple_element_t<2, t>, copy_string_op<8>>);
+    using o = decltype(optimise<t>());
+    static_assert(std::same_as<std::tuple_element_t<0, o>, copy_op<0, 8>>);
+    static_assert(std::same_as<std::tuple_element_t<1, o>, copy_string_op<8>>);
 
     auto buffer = test_serialise_loose();
     test_deserialise_loose(buffer);

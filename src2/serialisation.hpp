@@ -66,8 +66,10 @@ struct vector_serialisable : std::bool_constant<false> {};
 template <typename T>
 struct vector_serialisable<std::vector<T>> : std::bool_constant<true> {};
 
+struct copy_op_tag {};
+
 template <size_t Offset, size_t Size>
-struct copy_op {
+struct copy_op : copy_op_tag {
     static constexpr size_t offset = Offset;
     static constexpr size_t size = Size;
 };
@@ -145,6 +147,59 @@ template <typename... Types>
 struct ops<std::tuple<Types...>> {
     using type = decltype(make_ops<std::tuple<Types...>>());
 };
+
+template <typename T, typename U>
+consteval bool can_combine() {
+    if constexpr (std::derived_from<T, copy_op_tag> && std::derived_from<U, copy_op_tag>) {
+        return T::offset + T::size == U::offset;
+    } else {
+        return false;
+    }
+}
+
+template <typename T, typename U>
+consteval auto combine() {
+    static_assert(can_combine<T, U>());
+    return copy_op<T::offset, T::size + U::size>{};
+}
+
+template <typename Ops, size_t I = 0, typename Held, typename R = std::monostate>
+consteval auto optimise_inner() {
+    using next = std::tuple_element_t<I, Ops>;
+    static constexpr bool is_last = I + 1 == std::tuple_size_v<Ops>;
+    if constexpr (can_combine<Held, next>()) {
+        using combined = decltype(combine<Held, next>());
+        if constexpr (is_last) {
+            if (std::same_as<R, std::monostate>) {
+                return std::tuple<combined>{};
+            } else {
+                using result = typename append_to_tuple<combined, R>::type;
+                return result{};
+            }
+        } else {
+            return optimise_inner<Ops, I + 1, combined, R>();
+        }
+    } else {
+        if constexpr (is_last) {
+            if constexpr (std::same_as<R, std::monostate>) {
+                return std::tuple<Held, next>{};
+            } else {
+                using result = typename append_to_tuple<Held, R>::type;
+                return result{};
+            }
+        } else {
+            using result = typename append_to_tuple<Held, R>::type;
+            return optimise_inner<Ops, I + 1, next, result>();
+        }
+    }
+}
+
+template <typename Ops, size_t I = 0, typename R = std::monostate>
+consteval auto optimise() {
+    static_assert(std::tuple_size_v<Ops> == 3);
+    using next = std::tuple_element_t<I, Ops>;
+    return optimise_inner<Ops, I + 1, next>();
+}
 
 template <typename T, typename U = std::remove_cvref_t<T>>
 concept explicitly_serialisable
