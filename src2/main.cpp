@@ -96,6 +96,8 @@ int main() {
     static_assert(std::same_as<std::tuple_element_t<0, o>, copy_op<0, 8>>);
     static_assert(std::same_as<std::tuple_element_t<1, o>, copy_string_op<8>>);
 
+    constexpr auto new_ops = make_new_ops(std::tuple<int, int, std::string>{});
+
     auto buffer = test_serialise_loose();
     test_deserialise_loose(buffer);
     test_deserialise_loose_string();

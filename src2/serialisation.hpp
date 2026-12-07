@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <cassert>
 #include <vector>
+#include <array>
+#include <variant>
 
 struct placeholder {
     template <typename T>
@@ -92,15 +94,20 @@ using op = std::conditional_t<
     copy_string_op<Offset>,
     copy_op<Offset, sizeof(T)>>;
 
-template <typename Tuple>
-struct ops;
+struct new_copy_op {
+    size_t offset{};
+    size_t size{};
+};
 
-template <typename T, typename... Ts>
-struct append_to_tuple;
+struct new_copy_string_op {
+    size_t offset{};
+};
 
-template <typename T, typename... Ts>
-struct append_to_tuple<T, std::tuple<Ts...>> {
-    using type = std::tuple<Ts..., T>;
+using new_op = std::variant<new_copy_op, new_copy_string_op>;
+
+template <typename... Ts>
+struct overloads : Ts... {
+    using Ts::operator()...;
 };
 
 consteval size_t align(size_t n, size_t m) {
@@ -114,6 +121,99 @@ consteval size_t align(size_t offset) {
     size_t u_start = align(next_t_start, std::alignment_of_v<U>);
     return u_start;
 }
+
+template <typename... Ts>
+consteval std::vector<new_op> make_new_ops_inner(std::tuple<Ts...>) {
+    auto get_aligned_inner = [](size_t n, size_t m) constexpr {
+        return ((n / m) + ((n % m) != 0)) * m;
+    };
+
+    auto get_aligned = [=]<typename T, typename U>(size_t offset) constexpr {
+        size_t t_end = offset + sizeof(T);
+        size_t next_t_start = get_aligned_inner(t_end, std::alignment_of_v<T>);
+        size_t u_start = get_aligned_inner(next_t_start, std::alignment_of_v<U>);
+        return u_start;
+    };
+
+    using Tuple = std::tuple<Ts...>;
+    std::vector<new_op> new_ops;
+    size_t offset = 0;
+
+    // Base case.
+
+    {
+        using type = std::tuple_element_t<0, Tuple>;
+        if constexpr (std::convertible_to<type, std::string_view>) {
+            new_ops.push_back(new_copy_string_op{ offset });
+        } else {
+            static_assert(trivially_serialisable<type>);
+            new_ops.push_back(new_copy_op{ offset, sizeof(type) });
+        }
+    }
+
+    auto for_each_subsequent_case = [&]<size_t I>() constexpr {
+        constexpr size_t i = I + 1;
+        using curr = std::tuple_element_t<i, Tuple>;
+        using prev = std::tuple_element_t<i - 1, Tuple>;
+
+        offset = get_aligned.template operator()<prev, curr>(offset);
+
+        if constexpr (std::convertible_to<curr, std::string_view>) {
+            new_ops.push_back(new_copy_string_op{ offset });
+        } else {
+            static_assert(trivially_serialisable<curr>);
+            auto handlers = overloads{
+                [&](new_copy_op prev_op) {
+                    if (prev_op.offset + prev_op.size == offset) {
+                        new_ops.pop_back();
+                        prev_op.size += sizeof(curr);
+                        new_ops.push_back(prev_op);
+                    } else {
+                        new_ops.push_back(new_copy_op{ offset, sizeof(curr) });
+                    }
+                },
+                [&](new_copy_string_op) {
+                    new_ops.push_back(new_copy_op{ offset, sizeof(curr) });
+                },
+            };
+
+            std::visit(handlers, new_ops.back());
+        }
+    };
+
+    if constexpr (sizeof...(Ts) > 1) {
+        [&]<size_t... Is>(std::index_sequence<Is...>) constexpr {
+            (for_each_subsequent_case.template operator()<Is>(), ...);
+        }(std::make_index_sequence<sizeof...(Ts) - 1>{});
+    }
+
+    return new_ops;
+}
+
+template <typename... Ts>
+consteval size_t get_new_ops_count(std::tuple<Ts...>) {
+    return make_new_ops_inner(std::tuple<Ts...>{}).size();
+}
+
+template <typename... Ts>
+consteval auto make_new_ops(std::tuple<Ts...>) {
+    constexpr size_t size = get_new_ops_count(std::tuple<Ts...>{});
+    auto new_ops = make_new_ops_inner(std::tuple<Ts...>{});
+    return [&]<size_t... Is>(std::index_sequence<Is...>) {
+        return std::array<new_op, size>{ new_ops[Is]... };
+    }(std::make_index_sequence<size>{});
+}
+
+template <typename Tuple>
+struct ops;
+
+template <typename T, typename... Ts>
+struct append_to_tuple;
+
+template <typename T, typename... Ts>
+struct append_to_tuple<T, std::tuple<Ts...>> {
+    using type = std::tuple<Ts..., T>;
+};
 
 template <size_t N, typename T, size_t I = 0>
 consteval size_t nth_offset(size_t offset = 0) {
