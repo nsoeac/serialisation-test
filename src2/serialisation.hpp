@@ -54,10 +54,24 @@ concept implicitly_serialisable = requires(const T object, std::vector<std::byte
 };
 
 template <typename T>
-using members = typename serialiser<T>::types;
+struct types_of;
+
+template <trivially_serialisable T>
+struct types_of<T> {
+    using types = std::tuple<T>;
+};
 
 template <typename T>
-constexpr size_t member_count = std::tuple_size_v<members<T>>;
+    requires(!trivially_serialisable<T>)
+struct types_of<T> {
+    using types = typename serialiser<T>::types;
+};
+
+template <typename T>
+using types = typename types_of<T>::types;
+
+template <typename T>
+constexpr size_t type_count = std::tuple_size_v<types<T>>;
 
 template <typename T>
 concept string_serialisable = std::convertible_to<T, std::string_view>;
@@ -249,7 +263,7 @@ template <typename... Types>
 struct deserialise_stack_base<std::tuple<Types...>> : deserialise_stack_element<Types>... {};
 
 template <serialisable T>
-struct deserialise_stack : deserialise_stack_base<members<T>> {};
+struct deserialise_stack : deserialise_stack_base<types<T>> {};
 
 template <serialisable T>
     requires std::is_standard_layout_v<deserialise_stack<T>>
@@ -261,7 +275,7 @@ struct deserialise_state {
 };
 
 template <typename T, size_t N>
-using nth_member = std::tuple_element_t<N, members<T>>;
+using nth_member = std::tuple_element_t<N, types<T>>;
 
 template <serialisable T, size_t N, size_t I = 0>
 consteval size_t member_offset(size_t offset = 0) {
@@ -372,7 +386,7 @@ void serialise_object_inner(const T &object, byte_buffer auto &buffer, serialise
     serialiser<nth_member<T, N>>::serialise(value, buffer, state);
 
     // TODO: Use the dispatch trick here instead of recursion.
-    if constexpr (N + 1 < member_count<T>) {
+    if constexpr (N + 1 < type_count<T>) {
         serialise_object_inner<N + 1>(object, buffer, state);
     }
 }
@@ -458,7 +472,7 @@ void deserialise_outer(const byte_buffer auto &buffer, deserialise_state<T> &sta
     deserialise_inner<N>(buffer, state);
 
     // TODO: Use the dispatch trick here instead of recursion.
-    if constexpr (N + 1 < member_count<T>) {
+    if constexpr (N + 1 < type_count<T>) {
         deserialise_outer<N + 1>(buffer, state);
     }
 }
