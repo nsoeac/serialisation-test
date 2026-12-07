@@ -163,42 +163,47 @@ consteval auto combine() {
     return copy_op<T::offset, T::size + U::size>{};
 }
 
-template <typename Ops, size_t I = 0, typename Held, typename R = std::monostate>
+template <typename T, size_t... Is>
+consteval auto indexed_tuple(std::index_sequence<Is...>) {
+    return std::tuple<std::tuple_element_t<Is, T>...>{};
+}
+
+template <typename T>
+using tuple_pop_back = decltype(indexed_tuple<T>(std::make_index_sequence<std::tuple_size_v<T> - 1>{}));
+
+template <typename T>
+using tuple_back = std::tuple_element_t<std::tuple_size_v<T> - 1, T>;
+
+template <typename T, typename U>
+using tuple_replace_back = std::conditional_t<std::tuple_size_v<T> == 1, std::tuple<U>, typename append_to_tuple<U, tuple_pop_back<T>>::type>;
+
+template <typename Ops, size_t I = 0, typename R>
 consteval auto optimise_inner() {
-    using next = std::tuple_element_t<I, Ops>;
+    using previous = tuple_back<R>;
+    using current = std::tuple_element_t<I, Ops>;
     static constexpr bool is_last = I + 1 == std::tuple_size_v<Ops>;
-    if constexpr (can_combine<Held, next>()) {
-        using combined = decltype(combine<Held, next>());
-        if constexpr (is_last) {
-            if (std::same_as<R, std::monostate>) {
-                return std::tuple<combined>{};
-            } else {
-                using result = typename append_to_tuple<combined, R>::type;
-                return result{};
-            }
+    if constexpr (can_combine<previous, current>()) {
+        using combined = decltype(combine<previous, current>());
+        using result = tuple_replace_back<R, combined>;
+        if constexpr (!is_last) {
+            return optimise_inner<Ops, I + 1, result>();
         } else {
-            return optimise_inner<Ops, I + 1, combined, R>();
+            return result{};
         }
     } else {
-        if constexpr (is_last) {
-            if constexpr (std::same_as<R, std::monostate>) {
-                return std::tuple<Held, next>{};
-            } else {
-                using result = typename append_to_tuple<Held, R>::type;
-                return result{};
-            }
+        using result = typename append_to_tuple<current, R>::type;
+        if constexpr (!is_last) {
+            return optimise_inner<Ops, I + 1, result>();
         } else {
-            using result = typename append_to_tuple<Held, R>::type;
-            return optimise_inner<Ops, I + 1, next, result>();
+            return result{};
         }
     }
 }
 
-template <typename Ops, size_t I = 0, typename R = std::monostate>
+template <typename Ops>
 consteval auto optimise() {
     static_assert(std::tuple_size_v<Ops> == 3);
-    using next = std::tuple_element_t<I, Ops>;
-    return optimise_inner<Ops, I + 1, next>();
+    return optimise_inner<Ops, 1, std::tuple<std::tuple_element_t<0, Ops>>>();
 }
 
 template <typename T, typename U = std::remove_cvref_t<T>>
