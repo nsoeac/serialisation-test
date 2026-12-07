@@ -177,26 +177,27 @@ using tuple_back = std::tuple_element_t<std::tuple_size_v<T> - 1, T>;
 template <typename T, typename U>
 using tuple_replace_back = std::conditional_t<std::tuple_size_v<T> == 1, std::tuple<U>, typename append_to_tuple<U, tuple_pop_back<T>>::type>;
 
+template <typename Previous, typename Current, typename Result>
+consteval auto optimise_inner_result() {
+    if constexpr (can_combine<Previous, Current>()) {
+        using combined = decltype(combine<Previous, Current>());
+        using result = tuple_replace_back<Result, combined>;
+        return result{};
+    } else {
+        using result = typename append_to_tuple<Current, Result>::type;
+        return result{};
+    }
+}
+
 template <typename Ops, size_t I = 0, typename R>
 consteval auto optimise_inner() {
     using previous = tuple_back<R>;
     using current = std::tuple_element_t<I, Ops>;
-    static constexpr bool is_last = I + 1 == std::tuple_size_v<Ops>;
-    if constexpr (can_combine<previous, current>()) {
-        using combined = decltype(combine<previous, current>());
-        using result = tuple_replace_back<R, combined>;
-        if constexpr (!is_last) {
-            return optimise_inner<Ops, I + 1, result>();
-        } else {
-            return result{};
-        }
+    using result = decltype(optimise_inner_result<previous, current, R>());
+    if constexpr (I + 1 != std::tuple_size_v<Ops>) {
+        return optimise_inner<Ops, I + 1, result>();
     } else {
-        using result = typename append_to_tuple<current, R>::type;
-        if constexpr (!is_last) {
-            return optimise_inner<Ops, I + 1, result>();
-        } else {
-            return result{};
-        }
+        return result{};
     }
 }
 
