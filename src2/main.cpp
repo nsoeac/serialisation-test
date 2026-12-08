@@ -82,6 +82,8 @@ void test_class() {
 void test_string() {
     std::string_view string = "Hello, World!";
 
+    constexpr auto ops = make_ops(types<std::string_view>{});
+
     std::vector<std::byte> buffer(16);
     auto state = serialise(string, buffer);
     assert(state.bytes_read == 15);
