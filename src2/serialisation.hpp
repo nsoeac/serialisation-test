@@ -78,7 +78,7 @@ struct types_of<T> {
 };
 
 template <typename T>
-using types = typename types_of<T>::types;
+using types = typename types_of<std::remove_cvref_t<T>>::types;
 
 template <typename T>
 constexpr size_t type_count = std::tuple_size_v<types<T>>;
@@ -382,10 +382,36 @@ void serialise_object(const T &object, byte_buffer auto &buffer, serialise_state
     serialise_object_inner(object, buffer, state);
 }
 
+template <copy_op Op>
+void do_serialise(const auto &object, byte_buffer auto &buffer, serialise_state &state) {
+}
+
+template <copy_string_op Op>
+void do_serialise(const auto &object, byte_buffer auto &buffer, serialise_state &state) {
+}
+
+template <copy_trailing_vector_op Op>
+void do_serialise(const auto &object, byte_buffer auto &buffer, serialise_state &state) {
+}
+
 template <serialisable T>
 void serialise(T &&object, byte_buffer auto &&buffer, serialise_state &state) {
     state.bytes_to_skip = state.bytes_read;
     state.bytes_read = 0;
+
+    static constexpr auto ops = make_ops(types<T>{});
+
+    [&]<size_t... Is>(std::index_sequence<Is...>) {
+        auto do_op = [&]<size_t I>(std::integral_constant<size_t, I>) {
+            constexpr size_t index = ops[I].index();
+            using U = std::variant_alternative_t<index, op>;
+            constexpr auto value = std::get<U>(ops[I]);
+            do_serialise<value>(object, buffer, state);
+        };
+
+        (do_op(std::integral_constant<size_t, Is>{}), ...);
+    }(std::make_index_sequence<get_ops_count(types<T>{})>{});
+
     if constexpr (explicitly_serialisable<T>) {
         serialise_object(object, buffer, state);
     } else {
